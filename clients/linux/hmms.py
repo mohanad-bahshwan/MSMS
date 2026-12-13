@@ -62,10 +62,11 @@ GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.55, "unknown": 0.0, "idle":
 REV_MS = [720, 520, 360, 240, 150]          # rev-up pulse per fifth of the load: idle -> redline
 BLUE, MINT, GREEN, BLACK = hexc("#3FA0FF"), hexc("#6FF5C8"), hexc("#33FF77"), hexc("#000000")
 DOT = "  ·  "
-# memory gauge: one colour per kind of memory; a model's weights and context share its colour
-MEM_COL = {"system": "#8B93A1", "runtime": "#5B6675", "cache": "#4F7CAC",
-           "a1111": "#FF8A3D", "comfyui": "#BF5AF2", "sillytavern": "#FF4F7B"}
-MODEL_HUES = ["#30D158", "#64D2FF", "#FFD60A", "#2DD4BF", "#A3E635", "#5E9BFF"]
+# memory gauge: one colour and one word per kind of memory (the word sits inside its piece of the bar)
+MEM_COL = {"system": "#8B93A1", "weights": "#FF9F0A", "context": "#0A84FF", "cache": "#BF5AF2", "runtime": "#2DD4BF",
+           "a1111": "#FFD60A", "comfyui": "#FF375F", "sillytavern": "#30D158"}
+MEM_WORD = {"system": "SYSTEM", "weights": "MODEL", "context": "CONTEXT", "cache": "CACHE", "runtime": "ENGINE",
+            "a1111": "IMAGES", "comfyui": "COMFYUI", "sillytavern": "TAVERN", "free": "FREE"}
 MEM_ROW = 20
 GB_ = 1024 ** 3
 
@@ -389,20 +390,21 @@ class Widget:
             return []
         return [p for p in (self.last.get("memory") or {}).get("pools") or [] if p.get("total")]
 
-    def mem_color(self, b):
-        key, kind = b.get("key", ""), b.get("kind")
+    def mem_kind(self, b):
+        """The kind that picks a piece's colour and word: a service's own kind (a1111 / comfyui / sillytavern)."""
+        kind = b.get("kind")
         if kind == "service":
-            svcs = (self.last or {}).get("services") or []
             try:
-                return hexc(MEM_COL.get(svcs[int(key[2:])]["kind"], "#FF8A3D"))
+                return ((self.last or {}).get("services") or [])[int(b.get("key", "")[2:])]["kind"]
             except Exception:
-                return hexc("#FF8A3D")
-        if key[:2] in ("w:", "c:", "r:"):
-            ids = [m["id"] for m in (self.last or {}).get("models") or []]
-            mid = key[2:]
-            i = ids.index(mid) if mid in ids else (sum(map(ord, mid)) % len(MODEL_HUES))
-            return hexc(MODEL_HUES[i % len(MODEL_HUES)])
-        return hexc(MEM_COL.get(kind, "#8B93A1"))
+                return "a1111"
+        return kind
+
+    def mem_color(self, b):
+        return hexc(MEM_COL.get(self.mem_kind(b), "#8B93A1"))
+
+    def mem_word(self, b):
+        return MEM_WORD.get(self.mem_kind(b), "")
 
     def mem_text(self, pool, b):
         tot = pool.get("total") or 1
@@ -537,7 +539,7 @@ class Widget:
             b = next((x for x in (pool or {}).get("buckets", []) if x["key"] == mem[1]), None)
             if mem[1] == "<free>" and pool:
                 b = {"name": "Free", "bytes": max(0, pool["total"] - pool["used"]),
-                     "note": "room left for models, context and everything else"}
+                     "note": "room left for models and context"}
             if b and self.toast_until <= now:
                 self.hover_id, self.hover_info = None, True
                 self.toast_text, self.toast_col = self.mem_text(pool, b), hexc("#CCFFFFFF")
@@ -866,7 +868,7 @@ class Widget:
         for pi, p in enumerate(pools):
             cy = y0 + 4 + MEM_ROW * pi + MEM_ROW / 2
             self.text.draw(cr, self.mem_label(p), x0 + 16, cy, 9, "bold", (1, 1, 1, 0.42 * fade))
-            bx, bw, bh = x0 + 16 + labw + 10, pw - 32 - labw - 10 - rw - 10, 8
+            bx, bw, bh = x0 + 16 + labw + 10, pw - 32 - labw - 10 - rw - 10, 14
             by = cy - bh / 2
             frac = p["used"] / p["total"]
             pc = hexc("#FF5A5F") if frac > 0.9 else hexc("#FFC94D") if frac > 0.8 else (1, 1, 1, 0.78)
@@ -895,11 +897,20 @@ class Widget:
                     while sx < x + w:
                         cr.move_to(sx, by + bh); cr.line_to(sx + bh, by); sx += 6
                     cr.stroke(); cr.restore()
+                word = self.mem_word(b)       # one word inside the piece, only when it fits (never resizes anything)
+                tw = self.text.width(cr, word, 8.5, "bold") if word else 0
+                if word and w - 1 >= tw + 8:
+                    lum = 0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2]
+                    tc = (0.08, 0.08, 0.1, 0.85 * lit * fade) if lum > 0.62 else (1, 1, 1, 0.95 * lit * fade)
+                    self.text.draw(cr, word, x + (w - 1) / 2 - tw / 2, cy, 8.5, "bold", tc)
                 self.regions.append(("memseg", (p["id"], b["key"]), x, cy - MEM_ROW / 2, w, MEM_ROW))
                 x += w
             free_w = bx + bw - x
             if free_w > 2:
                 self.regions.append(("memseg", (p["id"], "<free>"), x, cy - MEM_ROW / 2, free_w, MEM_ROW))
+                tw = self.text.width(cr, MEM_WORD["free"], 8.5, "bold")
+                if free_w >= tw + 8:
+                    self.text.draw(cr, MEM_WORD["free"], x + free_w / 2 - tw / 2, cy, 8.5, "bold", (1, 1, 1, 0.35 * fade))
             cr.restore()
             rounded(cr, bx + 0.5, by + 0.5, bw - 1, bh - 1, bh / 2 - 0.5); cr.set_source_rgba(1, 1, 1, 0.08 * fade)
             cr.set_line_width(1); cr.stroke()
@@ -1569,6 +1580,8 @@ class Shell:
         self._sep(menu)
         def row(color, name, b, note, striped=False):
             sw = "▨" if striped else "■"
+            if len(note) > 44:           # one line: info text never resizes the widget
+                note = note[:43].rstrip() + "…"
             self._item(menu, f"<span foreground='{color}'>{sw}</span>  <b>{esc(name)}</b>   "
                              f"<span foreground='#DDDDDD'>{b / GB_:.1f} GB</span>  <span foreground='#888888'>{100 * b / tot:.0f}%</span>"
                              + (f"\n<span size='small' foreground='#8A8A8A'>     {esc(note)}</span>" if note else ""), sensitive=False)
@@ -1577,7 +1590,7 @@ class Shell:
             row("#%02X%02X%02X" % tuple(int(v * 255) for v in c[:3]), b["name"], b["bytes"], b.get("note", ""),
                 b["kind"] in ("context", "cache"))
         self._sep(menu)
-        row("#3A3A3A", "Free", max(0, tot - used), "room left for models, context and everything else")
+        row("#3A3A3A", "Free", max(0, tot - used), "room left for models and context")
         self._popup(menu, ev, r)
 
     def svc_model_menu(self, i, mid, ev, r):
@@ -1881,11 +1894,11 @@ def render_test(path):
     # memory gauge
     G = 1024 ** 3
     mac = {"pools": [{"id": "ram", "name": "Unified memory", "total": 16 * G, "used": int(12.1 * G), "buckets": [
-        {"key": "system", "kind": "system", "name": "System & apps", "bytes": int(5.6 * G), "note": "the OS, browser and everything else that isn't AI"},
+        {"key": "system", "kind": "system", "name": "System & apps", "bytes": int(5.6 * G), "note": "the OS, browser and other apps"},
         {"key": "w:mlx-community/Qwen2.5-7B-Instruct-4bit", "kind": "weights", "name": "Qwen2.5", "bytes": int(4.0 * G), "note": "model weights"},
         {"key": "c:mlx-community/Qwen2.5-7B-Instruct-4bit", "kind": "context", "name": "Qwen2.5 context", "bytes": int(1.7 * G),
-         "note": "context (KV cache): the chat, thinking, documents · last chat ≈ 3,120 tokens"},
-        {"key": "cache:mlx", "kind": "cache", "name": "MLX cache", "bytes": int(0.5 * G), "note": "memory MLX keeps for reuse"},
+         "note": "context (KV cache) · last chat ≈ 3,120 tokens"},
+        {"key": "cache:mlx", "kind": "cache", "name": "MLX cache", "bytes": int(0.5 * G), "note": "reusable MLX memory, freed when needed"},
         {"key": "rt:mlx", "kind": "runtime", "name": "MLX runtime", "bytes": int(0.3 * G), "note": "the MLX server process"}]}]}
     sm = status(base); sm["memory"] = mac
     w.cfg["memory"] = True; w.order = None; w.mem_anim = {}; w.mem_h = 0

@@ -665,7 +665,7 @@ def memory_snapshot():
             pool["buckets"].append({"key": key, "kind": kind, "name": name, "bytes": int(b), "note": note})
     names = short_names(MEM_HINT["ids"]) if MEM_HINT["ids"] else {}
     nm = lambda i: names.get(i) or short(i)
-    ctx_note = "context (KV cache): the chat, thinking, documents, everything the model is holding right now"
+    ctx_note = "context (KV cache): chats, documents"
     # MLX: exact figures from the wrapper
     try:
         mm = json.load(open(MLXMEM))
@@ -677,11 +677,11 @@ def memory_snapshot():
                 add(pool, f"w:{model}", "weights", nm(model), w, "model weights")
             tok = mm.get("tokens") or 0
             add(pool, f"c:{model or 'mlx'}", "context", f"{nm(model)} context" if model else "Context", max(0, a - w),
-                ctx_note + (f" · last chat ≈ {tok:,} tokens" if tok else ""))
-            add(pool, "cache:mlx", "cache", "MLX cache", c, "memory MLX keeps for reuse; it gives it back when needed")
+                "context (KV cache)" + (f" · last chat ≈ {tok:,} tokens" if tok else ": chats, documents"))
+            add(pool, "cache:mlx", "cache", "MLX cache", c, "reusable MLX memory, freed when needed")
             rss = procs.get(int(mm["pid"]), (0, ""))[0]
             add(ram, "rt:mlx", "runtime", "MLX runtime", rss - a - c if rss > a + c else (0 if sys.platform == "darwin" else rss),
-                "the MLX server process itself (Python, buffers)")
+                "the MLX server process")
             procs.pop(int(mm["pid"]), None)
     except Exception:
         pass
@@ -697,18 +697,18 @@ def memory_snapshot():
             label = nm(mid) if mid in MEM_HINT["ids"] else mid
             wv = min(size, v_b) if size else 0           # weights go to the GPU first, the rest stays in RAM
             add(vram, f"w:{mid}", "weights", label, wv, "model weights on the GPU")
-            add(vram, f"c:{mid}", "context", f"{label} context", v_b - wv, ctx_note + " (+ compute buffers)")
+            add(vram, f"c:{mid}", "context", f"{label} context", v_b - wv, "context (KV cache) + buffers")
             if vram is not None and v_b:
                 add(ram, f"r:{mid}", "runtime", f"{label} (in RAM)", rss,
-                    "llama-server memory in RAM: CPU layers, file pages, buffers")
+                    "llama-server memory in RAM")
             elif sys.platform == "darwin" and MAPPED.get(pid):
                 wr = MAPPED[pid]
-                add(ram, f"w:{mid}", "weights", label, wr, "model weights (mapped from the .gguf file, pinned for the GPU)")
-                add(ram, f"c:{mid}", "context", f"{label} context", rss - wr, ctx_note + " (+ compute buffers)")
+                add(ram, f"w:{mid}", "weights", label, wr, "model weights (pinned for the GPU)")
+                add(ram, f"c:{mid}", "context", f"{label} context", rss - wr, "context (KV cache) + buffers")
             else:
                 wr = min(size, rss) if size else 0
                 add(ram, f"w:{mid}", "weights", label, wr, "model weights")
-                add(ram, f"c:{mid}", "context", f"{label} context", rss - wr, ctx_note + " (+ compute buffers)")
+                add(ram, f"c:{mid}", "context", f"{label} context", rss - wr, "context (KV cache) + buffers")
         elif kind == "mlx":
             add(ram, "rt:mlx", "runtime", "MLX server", rss, "the MLX server process")
         else:
@@ -727,7 +727,7 @@ def memory_snapshot():
         system = max(0, pused - ai)
         pool["buckets"].insert(0, {"key": "system", "kind": "system",
                                    "name": "System & apps" if pool is ram else "Other GPU use",
-                                   "bytes": system, "note": ("the OS, browser and everything else that isn't AI" if pool is ram
+                                   "bytes": system, "note": ("the OS, browser and other apps" if pool is ram
                                                              else "the desktop, games, anything else using the GPU")})
         pool["used"] = min(pool["total"], system + ai)
         pools.append(pool)
