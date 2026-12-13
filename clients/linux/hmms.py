@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.10.2"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.10.3"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -903,6 +903,8 @@ class Widget:
                     tw = self.text.width(cr, word, 8.5, "bold")
                     lum = 0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2]
                     tc = (0.08, 0.08, 0.1, 0.85 * lit * fade) if lum > 0.62 else (1, 1, 1, 0.95 * lit * fade)
+                    if self.mem_kind(b) == "system":      # SYSTEM: dark grey on the grey piece
+                        tc = (0.18, 0.2, 0.23, lit * fade)
                     self.text.draw(cr, word, x + (w - 1) / 2 - tw / 2, cy, 8.5, "bold", tc)
                 self.regions.append(("memseg", (p["id"], b["key"]), x, cy - MEM_ROW / 2, w, MEM_ROW))
                 x += w

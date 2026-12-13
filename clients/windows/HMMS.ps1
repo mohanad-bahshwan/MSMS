@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.10.2"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.10.3"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1108,6 +1108,7 @@ function New-MemSeg($poolId, $b) {
     if ($wd) {
         $hx = (Mem-Color $b).TrimStart("#"); $rr = [Convert]::ToInt32($hx.Substring(0, 2), 16); $gg = [Convert]::ToInt32($hx.Substring(2, 2), 16); $bb = [Convert]::ToInt32($hx.Substring(4, 2), 16)
         $fg = "#F2FFFFFF"; if ((0.299 * $rr + 0.587 * $gg + 0.114 * $bb) / 255 -gt 0.62) { $fg = "#D9141418" }
+        if ((Mem-Kind $b) -eq "system") { $fg = "#FF2E333B" }   # SYSTEM: dark grey on the grey piece
         $lw = New-MemWord $wd $fg
         $g.Children.Add($lw) | Out-Null; $g.Tag.word = $lw
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.3
+
+- **SYSTEM is written in dark grey** inside its grey piece of the memory bar.
+
 ## 1.10.2
 
 - **Mac: System & apps no longer drops to 0 while a llama.cpp model sits idle.** Idle, macOS moves the model's mapped weights out of "Memory Used"; the helper now counts them back in. Helper only: `install.sh --update`.
