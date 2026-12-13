@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.2
+
+- **Windows widget: no more dark box behind a live LED.** The LED glow used a WPF DropShadowEffect, which on some graphics drivers left a hard-edged dark rectangle behind the green LED (worst after the lock-in flash). The glow is now a soft radial gradient behind the bulb: same look, no effect, no artifact.
+
 ## 1.4.1
 
 - **Windows server installer, watch-only mode fixed.** When you answer **No** to "Let HMMS run llama-server?" (because you or your own scripts/agents start it), the installer no longer asks how llama-server should listen, its port or its options. It asks only where the HMMS helper should listen and finds where your llama-server already answers. The firewall opens only the helper port.

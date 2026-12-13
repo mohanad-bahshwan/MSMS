@@ -277,13 +277,23 @@ function New-Chip($m) {
     $s2 = [System.Windows.Media.GradientStop]::new((C $p.lo), 1)
     $rg.GradientStops.Add($s0); $rg.GradientStops.Add($s1); $rg.GradientStops.Add($s2)
     $core.Fill = $rg; $core.Stroke = B "#66000000"; $core.StrokeThickness = 0.8
-    $fx = New-Object System.Windows.Media.Effects.DropShadowEffect
-    $fx.ShadowDepth = 0; $fx.BlurRadius = 16; $fx.Opacity = 0; $fx.Color = C $p.glow
-    $core.Effect = $fx
+    # glow: a soft radial gradient behind the bulb. (A DropShadowEffect here left dark boxes behind the LED
+    # on some graphics drivers; a plain gradient can't.) It is scaled up with a render transform, so layout
+    # never clips it.
+    $halo = New-Object System.Windows.Shapes.Ellipse
+    $halo.IsHitTestVisible = $false; $halo.Opacity = 0
+    $hg = New-Object System.Windows.Media.RadialGradientBrush
+    $h0 = [System.Windows.Media.GradientStop]::new((C $p.glow), 0.25)
+    $h1 = [System.Windows.Media.GradientStop]::new((C ("#00" + $p.glow.TrimStart("#"))), 1)
+    $hg.GradientStops.Add($h0); $hg.GradientStops.Add($h1)
+    $halo.Fill = $hg
+    $haloScale = New-Object System.Windows.Media.ScaleTransform 2.4, 2.4
+    $halo.RenderTransformOrigin = "0.5,0.5"; $halo.RenderTransform = $haloScale
+    $fx = $halo
     $shine = New-Object System.Windows.Shapes.Ellipse
     $shine.Width = 5; $shine.Height = 3; $shine.Margin = "0,2.5,3,0"; $shine.VerticalAlignment = "Top"; $shine.HorizontalAlignment = "Center"
     $shine.Fill = B "#A6FFFFFF"; $shine.IsHitTestVisible = $false
-    $g.Children.Add($core) | Out-Null; $g.Children.Add($shine) | Out-Null
+    $g.Children.Add($halo) | Out-Null; $g.Children.Add($core) | Out-Null; $g.Children.Add($shine) | Out-Null
 
     $name = New-Object System.Windows.Controls.TextBlock
     $name.Text = $m.name; if ($m.short) { $name.Text = $m.short }; $name.FontFamily = $FONT; $name.FontSize = 12.5; $name.Margin = "8,0,0,0"; $name.VerticalAlignment = "Center"
@@ -333,7 +343,7 @@ function New-Chip($m) {
 
     $root.Opacity = 0
     Animate-Double $root ([System.Windows.UIElement]::OpacityProperty) 1 300
-    return @{ root = $root; stops = @($s0, $s1, $s2); fx = $fx; core = $core; name = $name; lock = $lock;
+    return @{ root = $root; stops = @($s0, $s1, $s2); fx = $fx; haloStops = @($h0, $h1); haloScale = $haloScale; core = $core; name = $name; lock = $lock;
               bar = $bar; barScale = $barScale; rev = -1; state = $null; model = $m;
               act = $act; sweep = $sweep; sweepMove = $sweepMove; actPhase = "idle" }
 }
@@ -371,9 +381,10 @@ function Set-ChipState($chip, $m, $serverUp) {
     Animate-Color $chip.stops[0] $cp $p.hi 450
     Animate-Color $chip.stops[1] $cp $p.mid 450
     Animate-Color $chip.stops[2] $cp $p.lo 450
-    Animate-Color $chip.fx ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) $p.glow 450
-    $op = [System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty
-    if ($state -eq "unknown") { Animate-Double $chip.fx $op 0 300 } elseif ($state -eq "dead") { Animate-Double $chip.fx $op 0.55 450 } else { Animate-Double $chip.fx $op 0.95 450 }
+    Animate-Color $chip.haloStops[0] $cp $p.glow 450
+    Animate-Color $chip.haloStops[1] $cp ("#00" + $p.glow.TrimStart("#")) 450
+    $op = [System.Windows.UIElement]::OpacityProperty
+    if ($state -eq "unknown") { Animate-Double $chip.fx $op 0 300 } elseif ($state -eq "dead") { Animate-Double $chip.fx $op 0.4 450 } else { Animate-Double $chip.fx $op 0.7 450 }
 
     if ($state -ne "loading") { $chip.core.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) }
     $fg = [System.Windows.Media.SolidColorBrush]::ColorProperty
@@ -447,10 +458,11 @@ function Lock-In($chip) {
         (Key-Doubles @(@(0, 0), @(1100, 0), @(1700, 4))))
     $Pill.BorderBrush.GradientStops[0].BeginAnimation([System.Windows.Media.GradientStop]::ColorProperty,
         (Key-Colors @(@(0, "#CC7CFFA4"), @(1100, "#997CFFA4"), @(1700, "#40FFFFFF"))))
-    $chip.fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty,
-        (Key-Doubles @(@(0, 16), @(150, 34), @(700, 16))))
-    $chip.fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty,
-        (Key-Doubles @(@(0, 1.0), @(700, 0.95))))
+    foreach ($scaleProp in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
+        $chip.haloScale.BeginAnimation($scaleProp, (Key-Doubles @(@(0, 2.4), @(150, 3.6), @(700, 2.4))))
+    }
+    $chip.fx.BeginAnimation([System.Windows.UIElement]::OpacityProperty,
+        (Key-Doubles @(@(0, 1.0), @(700, 0.7))))
 }
 
 function Set-BarColor($chip, $hex) {
@@ -463,7 +475,7 @@ function Set-Activity($chip, $a) {
     $phase = "idle"
     if ($a -and $chip.state -eq "live") { $phase = $a.phase }
     $op = [System.Windows.UIElement]::OpacityProperty
-    $fxOp = [System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty
+    $fxOp = [System.Windows.UIElement]::OpacityProperty
     if ($phase -eq "reading") {
         if ($a.progress -ne $null) { $chip.act.Text = "Reading $([int]([double]$a.progress * 100))%" } else { $chip.act.Text = "Reading..." }
         $chip.act.Foreground = B "#FF6FF5C8"; $chip.act.Visibility = "Visible"
@@ -486,7 +498,7 @@ function Set-Activity($chip, $a) {
             Animate-Double $chip.sweep $op 0 300
             Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) 1 200
             Animate-Double $chip.bar $op 0 500
-            $chip.fx.BeginAnimation($fxOp, (Pulse 260 1.0 0.45))
+            $chip.fx.BeginAnimation($fxOp, (Pulse 260 0.85 0.35))
         }
     } elseif ($chip.actPhase -ne "idle") {
         $chip.act.Visibility = "Collapsed"
@@ -494,7 +506,7 @@ function Set-Activity($chip, $a) {
         $chip.sweepMove.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
         Animate-Double $chip.bar $op 0 400
         $chip.fx.BeginAnimation($fxOp, $null)
-        if ($chip.state -eq "live") { Animate-Double $chip.fx $fxOp 0.95 300 }
+        if ($chip.state -eq "live") { Animate-Double $chip.fx $fxOp 0.7 300 }
     }
     $chip.actPhase = $phase
 }
