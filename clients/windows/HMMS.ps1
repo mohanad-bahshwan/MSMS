@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.8"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.9"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1765,7 +1765,7 @@ function Update-Tick {
         if ($Menu.IsOpen) { Build-Menu }     # the answer came in while the menu is open: show it now
     }
     if ($script:updTask -eq $null -and [DateTime]::Now -ge $script:nextUpd) {
-        $script:nextUpd = [DateTime]::Now.AddMinutes(5)   # checks GitHub by itself every 5 minutes
+        $script:nextUpd = [DateTime]::Now.AddSeconds(10)   # DEVELOPMENT: every 10 s (set back to AddHours(1) when done)
         $script:updTask = $httpU.GetStringAsync("$REPO_RAW/VERSION?t=$([DateTime]::UtcNow.Ticks)")
     }
 }
