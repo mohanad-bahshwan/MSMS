@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.8.1"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.8.2"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -1401,20 +1401,36 @@ class Shell:
         self._item(menu, "Reset position", reset)
         self._item(menu, "Close widget", self.quit)
         self._sep(menu)
-        if w.update_available():
-            self._item(menu, f"<span foreground='#7CFFA4' weight='bold'>Update available (v{w.latest})</span>", self.do_update)
-        else:
-            self._item(menu, f"<span foreground='#999999'>Up to date (v{VERSION})</span>", sensitive=False)
-        if time.time() - self.upd_checked > 600:      # opening the menu re-checks if the last check is old
+        # opening the menu checks GitHub again (unless it just did); the row updates itself when the answer arrives
+        checking = time.time() - self.upd_checked > 30
+        if checking:
             self.upd_next = 0
+        it = self._item(menu, "", None, sensitive=False)
+        it.connect("activate", lambda *_: self.do_update() if self.w.update_available() else None)
+        self.upd_item = it
+        self.show_upd_item(checking and not w.update_available())
         self._popup(menu, ev, r)
+
+    def show_upd_item(self, checking=False):
+        it = getattr(self, "upd_item", None)
+        if it is None:
+            return False
+        lab = it.get_child()
+        if self.w.update_available():
+            lab.set_markup(f"<span foreground='#7CFFA4' weight='bold'>Update available (v{self.w.latest})</span>")
+            it.set_sensitive(True)
+        elif checking:
+            lab.set_markup("<span foreground='#999999'>Checking for updates…</span>"); it.set_sensitive(False)
+        else:
+            lab.set_markup(f"<span foreground='#999999'>Up to date (v{VERSION})</span>"); it.set_sensitive(False)
+        return False
 
     # ----- update from GitHub (only when the user clicks "Update available") -----
     def update_loop(self):
         time.sleep(5)
         while self.running:
             if time.time() >= self.upd_next:
-                self.upd_next = time.time() + 6 * 3600
+                self.upd_next = time.time() + 3600
                 try:
                     with urllib.request.urlopen(f"{REPO_RAW}/VERSION?t={int(time.time())}", timeout=15) as resp:
                         v = resp.read().decode().strip()
@@ -1422,7 +1438,8 @@ class Shell:
                         self.w.latest = v
                     self.upd_checked = time.time()
                 except Exception:
-                    pass
+                    self.upd_checked = time.time()
+                self.GLib.idle_add(self.show_upd_item)   # refresh the menu row if the menu is open
             time.sleep(2)
 
     def do_update(self):

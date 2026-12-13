@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.8.1"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.8.2"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1045,10 +1045,13 @@ function Build-Menu {
     New-MenuRow ([char]0xE81D) "Reset position" "reset" | Out-Null
     New-MenuRow ([char]0xE711) "Close widget" "exit" "#B3FFFFFF" | Out-Null
     New-MenuSep
+    # opening the menu checks GitHub again (unless it just did); the row updates itself when the answer arrives
+    if ($script:updTask -eq $null -and [DateTime]::Now -gt $script:updChecked.AddSeconds(30)) {
+        $script:nextUpd = [DateTime]::MinValue; Update-Tick
+    }
     if (Update-Newer) { New-MenuRow ([char]0xE896) "Update available (v$($script:latest))" "update" "#7CFFA4" | Out-Null }
+    elseif ($script:updTask -ne $null) { New-MenuRow ([char]0xE895) "Checking for updates..." "none" "#B3FFFFFF" $false | Out-Null }
     else { New-MenuRow ([char]0xE930) "Up to date (v$VERSION)" "none" "#B3FFFFFF" $false | Out-Null }
-    # opening the menu re-checks GitHub if the last check is older than 10 minutes
-    if ([DateTime]::Now -gt $script:updChecked.AddMinutes(10)) { $script:nextUpd = [DateTime]::Now }
 }
 
 function Menu-Click($row, $key) {
@@ -1331,9 +1334,10 @@ function Update-Tick {
         $script:updTask = $null
         if (Update-Newer) { $UpdDot.Visibility = "Visible"; $PowerBtn.ToolTip = "Server controls  -  update available (v$($script:latest))" }
         else { $UpdDot.Visibility = "Collapsed"; $PowerBtn.ToolTip = "Server controls" }
+        if ($Menu.IsOpen) { Build-Menu }     # the answer came in while the menu is open: show it now
     }
     if ($script:updTask -eq $null -and [DateTime]::Now -ge $script:nextUpd) {
-        $script:nextUpd = [DateTime]::Now.AddHours(6)
+        $script:nextUpd = [DateTime]::Now.AddHours(1)
         $script:updTask = $httpU.GetStringAsync("$REPO_RAW/VERSION?t=$([DateTime]::UtcNow.Ticks)")
     }
 }

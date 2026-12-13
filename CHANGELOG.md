@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.2
+
+- **"Update available" shows up right away.** Opening the menu checks GitHub every time (unless it checked in the last 30 seconds) and the row changes from "Checking for updates…" to "Update available" while the menu is open. Before, the menu was drawn before the answer came back and only re-checked after 10 minutes, so it could keep saying "Up to date". The background check now runs hourly instead of every 6 hours.
+
 ## 1.8.1
 
 - Windows: the green LED's glow no longer gets cut into a hard-edged frame. The glow is now drawn at full size on a layer that can't clip, and green glows at the same strength as red (it used to be nearly twice as strong). Same for the server lights in the segment view.
