@@ -9,8 +9,17 @@
 #   [ACTIVITY] live model reading the prompt (mint sweep + %) / writing the reply (green shimmer + tokens/s)
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
+# any error that would end the widget is written to %LOCALAPPDATA%\HMMS\crash.log first (it runs hidden: no console)
+$CRASHLOG = Join-Path $env:LOCALAPPDATA "HMMS\crash.log"
+function Log-Crash($what, $err) {
+    try {
+        $line = "$([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'))  v$VERSION  $what`r`n$($err | Out-String)`r`n$($err.ScriptStackTrace)`r`n"
+        Add-Content -Path $CRASHLOG -Value $line -Encoding UTF8
+    } catch {}
+}
+trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.2"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.3"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1910,6 +1919,8 @@ if ($script:cfg.follow_hermes) { $hermesTimer.Start() }
 
 # ---------- run ----------
 $app = New-Object System.Windows.Application
+# an error in a timer or click handler is logged and the widget keeps running instead of vanishing
+$app.Add_DispatcherUnhandledException({ param($s, $e) Log-Crash "ui" $e.Exception; $e.Handled = $true })
 $app.ShutdownMode = "OnExplicitShutdown"
 $win.Add_Closed({ $script:hermes.stop = $true; $app.Shutdown() })
 Render
