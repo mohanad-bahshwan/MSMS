@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.7
+
+- **Activity text moved under the name, in tiny type.** "Reading 64%" / "31 t/s" no longer sit next to the model or server name, so they never widen a pill or the widget.
+
 ## 1.11.6
 
 - **Revving is blue, ready is green.** While a model reads the prompt ("Reading 64%"), its text, sweep, progress line and the pill's glow are blue, not mint green. Green stays for ready / writing.

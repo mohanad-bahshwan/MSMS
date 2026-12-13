@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.6"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.7"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -368,11 +368,16 @@ function New-Chip($m) {
     $nameBox.Children.Add($ghost) | Out-Null; $nameBox.Children.Add($name) | Out-Null
     $sp.Children.Add($g) | Out-Null; $sp.Children.Add($nameBox) | Out-Null; $sp.Children.Add($lock) | Out-Null
 
-    # [ACTIVITY] small label after the name ("Reading 76%", "41 t/s") + a light sweep across the chip
+    # [ACTIVITY] tiny label UNDER the name ("Reading 76%", "41 t/s") + a light sweep across the chip.
+    # It sits on a zero-size Canvas, which takes no room: the pill and the widget never grow because of it.
     $act = New-Object System.Windows.Controls.TextBlock
-    $act.FontFamily = $FONT; $act.FontSize = 10.5; $act.FontWeight = "SemiBold"; $act.Margin = "7,1,0,0"
-    $act.VerticalAlignment = "Center"; $act.Foreground = B "#FF7FC4FF"; $act.Visibility = "Collapsed"
-    $sp.Children.Add($act) | Out-Null
+    $act.FontFamily = $FONT; $act.FontSize = 7.5; $act.FontWeight = "SemiBold"; $act.IsHitTestVisible = $false
+    $act.Foreground = B "#FF7FC4FF"; $act.Visibility = "Collapsed"; $act.TextWrapping = "NoWrap"
+    $actLayer = New-Object System.Windows.Controls.Canvas; $actLayer.Width = 0; $actLayer.Height = 0
+    $actLayer.VerticalAlignment = "Center"; $actLayer.IsHitTestVisible = $false; $actLayer.ClipToBounds = $false
+    [System.Windows.Controls.Canvas]::SetLeft($act, 8); [System.Windows.Controls.Canvas]::SetTop($act, 5.5)
+    $actLayer.Children.Add($act) | Out-Null
+    $sp.Children.Insert(1, $actLayer)
     $sweepBrush = New-Object System.Windows.Media.LinearGradientBrush
     $sweepBrush.StartPoint = "0,0.5"; $sweepBrush.EndPoint = "1,0.5"
     $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#003FA0FF"), 0.30))
@@ -834,10 +839,15 @@ function New-Segment($g, $first) {
     $count = New-Object System.Windows.Controls.TextBlock
     $count.FontFamily = $FONT; $count.FontSize = 10; $count.FontWeight = "SemiBold"; $count.Margin = "7,1,0,0"; $count.VerticalAlignment = "Center"
     $dots = New-Object System.Windows.Controls.StackPanel; $dots.Orientation = "Horizontal"; $dots.Margin = "8,0,0,0"; $dots.VerticalAlignment = "Center"
+    # activity ("45%", "31 t/s"): tiny, under the server's name, on a zero-size Canvas so the head never grows
     $act = New-Object System.Windows.Controls.TextBlock
-    $act.FontFamily = $FONT; $act.FontSize = 10; $act.FontWeight = "Bold"; $act.Margin = "7,1,0,0"; $act.VerticalAlignment = "Center"
-    $act.Foreground = B "#F26FF5C8"
-    foreach ($el in @($og, $name, $count, $dots, $act)) { $hp.Children.Add($el) | Out-Null }
+    $act.FontFamily = $FONT; $act.FontSize = 7.5; $act.FontWeight = "Bold"; $act.IsHitTestVisible = $false; $act.TextWrapping = "NoWrap"
+    $act.Foreground = B "#F27FC4FF"
+    $actLayer = New-Object System.Windows.Controls.Canvas; $actLayer.Width = 0; $actLayer.Height = 0
+    $actLayer.VerticalAlignment = "Center"; $actLayer.IsHitTestVisible = $false; $actLayer.ClipToBounds = $false
+    [System.Windows.Controls.Canvas]::SetLeft($act, 7); [System.Windows.Controls.Canvas]::SetTop($act, 5)
+    $actLayer.Children.Add($act) | Out-Null
+    foreach ($el in @($og, $actLayer, $name, $count, $dots)) { $hp.Children.Add($el) | Out-Null }
     $head.Child = $hp
     $u.seg = $head; $u.head = $head; $u.orb = $orb; $u.halo = $halo; $u.orbStops = @($s0, $s1, $s2); $u.haloStops = @($h0, $h1)
     $u.name = $name; $u.count = $count; $u.dots = $dots; $u.act = $act; $u.bg = @($b0, $b1)

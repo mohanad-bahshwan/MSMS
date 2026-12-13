@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.6"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.7"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -238,11 +238,10 @@ class Chip:
         return self.model.get("short") or self.model.get("name") or self.id
 
     def width(self, w, cr):
-        x = 9 + 14 + 8 + w.text.width(cr, self.label(), 12.5, "semibold" if self.state == "live" else "normal")
+        # always the bold width (a pill doesn't grow when it goes live); the activity label sits under the name
+        x = 9 + 14 + 8 + w.text.width(cr, self.label(), 12.5, "semibold")
         if not self.model.get("fits", True):
             x += 6 + 9
-        if self.act_text:
-            x += 7 + w.text.width(cr, self.act_text, 10.5, "bold")
         return x + 12
 
 def svc_label(v):
@@ -622,9 +621,7 @@ class Widget:
             n = min(8, len(g["all"])) if g["kind"] != "sillytavern" else 0
             if n:
                 w += 8 + n * 7 - 2
-            if g["act_text"]:
-                w += 7 + self.text.width(cr, g["act_text"], 10, "bold")
-        return w + 11
+        return w + 11          # the activity label sits under the name: it never widens the head
 
     # ----- layout: rows that never leave the screen -----
     ROW, ROW_GAP, RIGHT_W, DRAWER_ROWS, CLASSIC_ROWS = 30, 4, 69, 5, 4
@@ -956,6 +953,7 @@ class Widget:
         cr.set_source(orb); cr.arc(ox, oy, 4.5, 0, 2 * math.pi); cr.fill()
         # name + count
         tx = x + 10 + 9 + 7
+        name_x = tx
         self.text.draw(cr, g["title"], tx, oy, 11, "bold", (1, 1, 1, 0.92 if g["up"] else 0.5))
         tx += self.text.width(cr, g["title"], 11, "bold")
         if g["count"]:
@@ -975,9 +973,9 @@ class Widget:
                     cr.set_source_rgba(dc[0], dc[1], dc[2], a * fa); cr.arc(tx + 2.5, oy, 2.5, 0, 2 * math.pi); cr.fill()
                     tx += 7
                 tx -= 2
-            if g["act_text"]:
-                tx += 7
-                self.text.draw(cr, g["act_text"], tx, oy, 10, "bold", (MINT[0], MINT[1], MINT[2], 0.95 * fa))
+            if g["act_text"]:      # tiny, under the name
+                ac = MINT if g["act_text"].endswith("%") or g["act_text"] == "busy" else hexc("#9DFFB8")
+                self.text.draw(cr, g["act_text"], name_x, oy + 9.5, 7.5, "bold", (ac[0], ac[1], ac[2], 0.95 * fa))
         cr.restore()
 
     def draw_chip(self, cr, c, x, y, w, now):
@@ -1037,9 +1035,9 @@ class Widget:
             cr.new_path(); cr.arc(tx + 4.5, ly - 1.2, 2.4, math.pi, 0); cr.stroke()
             cr.new_path(); rounded(cr, tx + 1, ly - 1.2, 7, 5.6, 1.2); cr.fill()
             tx += 9
-        if c.act_text:
+        if c.act_text:            # tiny, under the name: takes no width
             acol = MINT if c.act == "reading" else hexc("#9DFFB8")
-            self.text.draw(cr, c.act_text, tx + 7, ly + 0.5, 10.5, "bold", acol)
+            self.text.draw(cr, c.act_text, x + 9 + 14 + 8, ly + 10, 7.5, "bold", acol)
         # progress bar (blue: loading, mint: reading)
         if c.bar_alpha > 0.01:
             bx, bw = x + 22, (w - 22 - 12) * max(0.0, min(1.0, c.bar))
