@@ -26,7 +26,7 @@ fi
 
 say ""
 say "  \033[36mHMMS  -  Hermes MLX Model Status\033[0m"
-say "  Live / loading / offloaded LEDs for the MLX models on your MLX machine"
+say "  Live / loading / offloaded LEDs for the models on your MLX or llama.cpp server"
 say ""
 
 # ---- dependencies: python3 + GTK 3 bindings + pycairo ----
@@ -49,14 +49,14 @@ if ! have_deps; then
   have_deps || { say "GTK bindings still missing." >&2; exit 1; }
 fi
 
-# ---- find Hermes and the MLX server it uses ----
+# ---- find Hermes and the model server it uses ----
 GUESS=""; SOURCE=""; HERMES_FOUND=n
 for h in "${HERMES_HOME:-}" "$HOME/.hermes" "${XDG_CONFIG_HOME:-$HOME/.config}/hermes" "$HOME/.local/share/hermes"; do
   if [ -n "$h" ] && [ -f "$h/config.yaml" ]; then
     HERMES_FOUND=y
     say "  Found Hermes settings in $h"
     host=$(grep -Eo 'base_url:[[:space:]]*["'"'"']?https?://[^/[:space:]"'"'"':]+' "$h/config.yaml" | head -1 | grep -Eo 'https?://.*' || true)
-    if [ -n "$host" ]; then GUESS="$host:8090"; SOURCE="from your Hermes settings"; say "  Hermes uses the MLX server at $host"; fi
+    if [ -n "$host" ]; then GUESS="$host:8090"; SOURCE="from your Hermes settings"; say "  Hermes uses the model server at $host"; fi
     break
   fi
 done
@@ -75,7 +75,7 @@ normalize() {
 
 # ---- ask for the server and check it answers ----
 say ""
-say "  HMMS talks to a small helper on your MLX machine (the Mac or Linux box running MLX), on port 8090."
+say "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
 while true; do
   IN=""
   if [ -n "$GUESS" ]; then
@@ -90,12 +90,12 @@ while true; do
   fi
   SERVER=$(normalize "$IN")
   if OUT=$(curl -fsS -m 6 "$SERVER/status" 2>/dev/null); then
-    SUMMARY=$(printf '%s' "$OUT" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("MLX is "+d["server"]+", models: "+", ".join(m.get("short") or m["name"] for m in d["models"]))' 2>/dev/null || echo "connected")
+    SUMMARY=$(printf '%s' "$OUT" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("engine", "MLX")+" is "+d["server"]+", models: "+", ".join(m.get("short") or m["name"] for m in d["models"]))' 2>/dev/null || echo "connected")
     say "  \033[32mConnected: $SUMMARY\033[0m"
     break
   fi
   say "  \033[33mCan't reach $SERVER/status\033[0m"
-  say "  Is the HMMS server part installed on the MLX machine? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-mlx"
+  say "  Is the HMMS server part installed on the machine running your models? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
   yesno "  Type a different address?" y || break
   GUESS=""
 done
@@ -134,7 +134,7 @@ for f in "$APP" "$AUTO"; do
 [Desktop Entry]
 Type=Application
 Name=HMMS
-Comment=Hermes MLX Model Status: live / offloaded LEDs for your MLX models
+Comment=Hermes MLX Model Status: live / offloaded LEDs for your MLX or llama.cpp models
 Exec=python3 $DIR/hmms.py
 Icon=dialog-information
 Terminal=false

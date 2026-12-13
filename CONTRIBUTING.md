@@ -6,13 +6,15 @@ Thanks for helping! Issues and pull requests are welcome. Bug reports, test repo
 
 ```
 server/
-  install.sh              one-line installer for the MLX machine: macOS (launch agents), Linux (systemd user
-                          services) or anything else (supervisor mode); files go in ~/.hmms
+  install.sh              one-line installer for Mac / Linux, MLX or llama.cpp: macOS (launch agents), Linux
+                          (systemd user services) or anything else (supervisor mode); files go in ~/.hmms
+  install.ps1             one-line installer for Windows + llama.cpp (supervisor mode, Startup shortcut)
   mlx_server_wrapped.py   starts mlx_lm.server unchanged and patches in: load tracking + progress,
                           the "too big" guard, restore-last-model / stay-empty after offload,
                           prompt reading % and tokens/s ([ACTIVITY] blocks)
   status_server.py        the helper on :8090: GET /status, POST /action/{load,offload,restart,stop,start};
-                          Launchd / Systemd / Supervisor classes run the MLX server (HMMS_MANAGER)
+                          Launchd / Systemd / Supervisor / NoManager run the model server (HMMS_MANAGER);
+                          HMMS_BACKEND=llamacpp switches to the lc_* functions, which read llama-server's API
 clients/
   windows/HMMS.ps1        WPF widget (Windows PowerShell 5.1, no installs needed)
   windows/install.ps1     interactive one-line installer
@@ -53,6 +55,8 @@ Actions are `POST /action/<kind>[?model=<id>]` with the header `X-ModelState: 1`
 - **PowerShell variable names ignore case.** `$Chips` and `$script:chips` are the same variable. Also write `"${var}:8090"`, never `"$var:8090"`, which PowerShell reads as a drive reference.
 - **Keep `HMMS.ps1` pure ASCII.** Windows PowerShell 5.1 reads BOM-less scripts as ANSI. Build any symbols with `[char]0x....`.
 - **The MLX server keeps its own references to the model.** `ModelProvider.reset()` alone doesn't free memory. Offload is a fast restart that comes back empty, through `desired.json`.
+- **Keep `install.ps1` pure ASCII**, like `HMMS.ps1`. On Windows, `os.kill(pid, 0)` doesn't test a process: it sends Ctrl+C. Use `tasklist` / `taskkill`, as the supervisor does.
+- **llama.cpp router mode** reports each model's status at `GET /models` as `loaded` / `loading` / `unloaded`. Single-model servers have no status there, so the helper falls back to `/health` (503 while loading).
 - **Model memory differs by machine:** `mx.device_info()['memory_size']` is unified memory on Apple Silicon and GPU memory on CUDA. On CPU it falls back to RAM. The wrapper writes it to `~/.hmms/machine.json`, so the helper never imports MLX (which would take GPU memory on CUDA).
 - **Hermes's gateway usually runs all the time**, so Hermes detection ignores `gateway run` and its child processes unless the user opts in.
 

@@ -53,10 +53,10 @@ if ($Uninstall) {
 
 Write-Host ""
 Write-Host "  HMMS  -  Hermes MLX Model Status" -ForegroundColor Cyan
-Write-Host "  Live / loading / offloaded LEDs for the MLX models on your MLX machine"
+Write-Host "  Live / loading / offloaded LEDs for the models on your MLX or llama.cpp server"
 Write-Host ""
 
-# ---- find Hermes and the MLX server it talks to ----
+# ---- find Hermes and the model server it talks to ----
 $hermesHome = @($env:HERMES_HOME, (Join-Path $env:LOCALAPPDATA "hermes"), (Join-Path $env:APPDATA "hermes"), (Join-Path $HOME ".hermes")) |
     Where-Object { $_ -and (Test-Path (Join-Path $_ "config.yaml")) } | Select-Object -First 1
 $hermesFound = [bool]$hermesHome -or [bool](Get-Command hermes -ErrorAction SilentlyContinue)
@@ -64,13 +64,13 @@ $guess = $null; $source = ""
 if ($hermesHome) {
     Write-Host "  Found Hermes settings in $hermesHome"
     $m = Select-String -Path (Join-Path $hermesHome "config.yaml") -Pattern 'base_url:\s*["'']?(https?://[^/\s"'':]+)' | Select-Object -First 1
-    if ($m) { $guess = $m.Matches[0].Groups[1].Value + ":8090"; $source = "from your Hermes settings"; Write-Host "  Hermes uses the MLX server at $($m.Matches[0].Groups[1].Value)" }
+    if ($m) { $guess = $m.Matches[0].Groups[1].Value + ":8090"; $source = "from your Hermes settings"; Write-Host "  Hermes uses the model server at $($m.Matches[0].Groups[1].Value)" }
 }
 if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json; if ($old.server) { $guess = $old.server; $source = "from your last install" } } catch {} }
 
-# ---- the HMMS helper on the MLX machine: ask, then check it answers ----
+# ---- the HMMS helper on the model server machine: ask, then check it answers ----
 Write-Host ""
-Write-Host "  HMMS talks to a small helper on your MLX machine (the Mac or Linux box running MLX), on port 8090."
+Write-Host "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
 while ($true) {
     $in = $null
     if ($guess) {
@@ -86,11 +86,11 @@ while ($true) {
     try {
         $st = Invoke-RestMethod "$server/status" -TimeoutSec 6
         $names = ($st.models | ForEach-Object { if ($_.short) { $_.short } else { $_.name } }) -join ", "
-        Write-Host "  Connected: MLX is $($st.server); models: $names" -ForegroundColor Green
+        Write-Host "  Connected: $(if ($st.engine) { $st.engine } else { "MLX" }) is $($st.server); models: $names" -ForegroundColor Green
         break
     } catch {
         Write-Host "  Can't reach $server/status ($($_.Exception.Message))" -ForegroundColor Yellow
-        Write-Host "  Is the HMMS server part installed on the MLX machine? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-mlx"
+        Write-Host "  Is the HMMS server part installed on the machine running your models? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
         if (-not (YesNo "  Type a different address?" $true)) { break }
         $guess = $null
     }

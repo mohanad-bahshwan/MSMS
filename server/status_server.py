@@ -1,5 +1,6 @@
-"""HMMS helper: reports and controls the models of an mlx_lm.server for the HMMS widgets.
-Runs wherever MLX runs: macOS (Apple Silicon) and Linux (CUDA or CPU).
+"""HMMS helper: reports and controls the models of a local model server for the HMMS widgets.
+Backends: MLX (mlx_lm.server, through the HMMS wrapper) and llama.cpp (llama-server, router or single-model mode).
+Runs on macOS, Linux and Windows (Python 3.8+, standard library only).
 
 GET  /status                     live state of every installed model
 POST /action/load?model=<id>     load a model (switches: the server holds one at a time)
@@ -13,11 +14,15 @@ Models too big for this machine's model memory are refused instead of crashing t
 Settings (environment, set by the services server/install.sh creates):
   HMMS_HOST          address to listen on (the same one mlx_lm.server uses)   default 127.0.0.1
   HMMS_PORT          port for this helper                                       default 8090
-  HMMS_MLX_URL       the mlx_lm.server address                                  default http://<HMMS_HOST>:8080
-  HMMS_MANAGER       what runs the MLX server: launchd | systemd | supervisor     default launchd on macOS, systemd on Linux
+  HMMS_BACKEND       mlx | llamacpp                                             default mlx
+  HMMS_SERVER_URL    the model server address (HMMS_MLX_URL also works)        default http://<HMMS_HOST>:8080
+  HMMS_MODELS_DIR    llama.cpp: folder of .gguf files (for model sizes)
+  HMMS_MANAGER       what runs the model server: launchd | systemd | supervisor | none
+                     (none: you run it yourself; HMMS only watches)          default launchd on macOS, systemd on Linux,
+                                                                               supervisor on Windows
   HMMS_MLX_LABEL     launchd label of the MLX server agent                      default io.hmms.mlxserver
   HMMS_MLX_UNIT      systemd user unit of the MLX server                        default hmms-mlx.service
-  HMMS_MLX_CMD_FILE  supervisor mode: JSON list with the MLX server command     default ~/.hmms/mlx-cmd.json
+  HMMS_SERVER_CMD_FILE  supervisor mode: JSON list with the server command (HMMS_MLX_CMD_FILE also works)
   HMMS_MEM_FRACTION  largest model allowed, as a share of the model memory      default 0.70
   HMMS_MEMORY_GB     override the model memory (GB) if detection is wrong
 """
@@ -27,7 +32,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.environ.get("HMMS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("HMMS_PORT", "8090"))
-MLX = os.environ.get("HMMS_MLX_URL", f"http://{HOST}:8080").rstrip("/")
+MLX = (os.environ.get("HMMS_SERVER_URL") or os.environ.get("HMMS_MLX_URL") or f"http://{HOST}:8080").rstrip("/")
+BACKEND = os.environ.get("HMMS_BACKEND", "mlx").lower().replace(".", "").replace("_", "").replace("-", "")
+LLAMA = BACKEND in ("llamacpp", "llama")
+ENGINE = "llama.cpp" if LLAMA else "MLX"
+MODELS_DIR = os.environ.get("HMMS_MODELS_DIR", "")
+MODELS_MAX = int(os.environ.get("HMMS_MODELS_MAX", "0") or 0)   # llama.cpp router --models-max, if known
+WINDOWS = os.name == "nt"
+NOWINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STATE = os.path.join(HERE, "state.json")
 DESIRED = os.path.join(HERE, "desired.json")
 ACTIVITY = os.path.join(HERE, "activity.json")   # [ACTIVITY]
@@ -101,38 +113,96 @@ class Systemd:
     def restart(self):
         self._run("restart", self.unit)
 
+def _proc_text(pid):
+    """Command line (or image name on Windows) of a running process, '' if it's gone."""
+    try:
+        if WINDOWS:
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True,
+                                 text=True, timeout=10, creationflags=NOWINDOW).stdout
+            return out if f'"{pid}"' in out else ""
+        if os.path.exists(f"/proc/{pid}/cmdline"):
+            return open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
+        return subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+    except Exception:
+        return ""
+
+def _kill_tree(pid, force=False):
+    try:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30,
+                           creationflags=NOWINDOW)
+        else:
+            os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)
+    except Exception:
+        pass
+
 class Supervisor:
-    """No service manager (e.g. WSL without systemd, containers): the helper runs MLX itself
-    and restarts it if it dies, like launchd's KeepAlive / systemd's Restart=always."""
+    """No service manager (Windows, WSL without systemd, containers): the helper runs the model server
+    itself and restarts it if it dies, like launchd's KeepAlive / systemd's Restart=always."""
     def __init__(self):
-        path = os.environ.get("HMMS_MLX_CMD_FILE", os.path.join(HERE, "mlx-cmd.json"))
-        self.cmd = json.load(open(path))
-        self.log = os.path.join(HERE, "mlx-server.log")
+        path = (os.environ.get("HMMS_SERVER_CMD_FILE") or os.environ.get("HMMS_MLX_CMD_FILE")
+                or next((p for p in (os.path.join(HERE, "server-cmd.json"), os.path.join(HERE, "mlx-cmd.json"))
+                         if os.path.exists(p)), os.path.join(HERE, "server-cmd.json")))
+        with open(path, encoding="utf-8-sig") as f:
+            self.cmd = json.load(f)
+        self.log = os.path.join(HERE, ("llama" if LLAMA else "mlx") + "-server.log")
+        self.pidfile = os.path.join(HERE, "server.pid")
         self.proc, self.want, self.lock = None, True, threading.Lock()
+        self.started, self.fails, self.next_try = 0.0, 0, 0.0
+        self._reap_stale()
         threading.Thread(target=self._watch, daemon=True).start()
+    def _reap_stale(self):
+        """A server left behind by an earlier helper (e.g. killed) would hold the port: stop it."""
+        try:
+            lines = open(self.pidfile).read().split("\n")
+            pid, exe = int(lines[0]), (lines[1] if len(lines) > 1 else os.path.basename(self.cmd[0])).strip().lower()
+        except Exception:
+            return
+        if pid != os.getpid() and exe and exe in _proc_text(pid).lower():
+            _kill_tree(pid)
+            time.sleep(1)
+            _kill_tree(pid, force=True)
     def _spawn(self):
         out = open(self.log, "ab")
+        kw = {"creationflags": NOWINDOW} if WINDOWS else {"start_new_session": True}
         self.proc = subprocess.Popen(self.cmd, stdout=out, stderr=out, stdin=subprocess.DEVNULL,
-                                     start_new_session=True)
+                                     cwd=HERE, **kw)
+        self.started = time.time()
+        try:
+            open(self.pidfile, "w").write(f"{self.proc.pid}\n{os.path.basename(self.cmd[0])}")
+        except Exception:
+            pass
     def _kill(self):
         p, self.proc = self.proc, None
         if p and p.poll() is None:
-            p.send_signal(signal.SIGTERM)
+            _kill_tree(p.pid)
             try:
                 p.wait(15)
             except subprocess.TimeoutExpired:
-                p.kill(); p.wait()
+                _kill_tree(p.pid, force=True)
+                p.wait()
     def _watch(self):
         while True:
             with self.lock:
-                if self.want and (self.proc is None or self.proc.poll() is not None):
+                if self.want and (self.proc is None or self.proc.poll() is not None) and time.time() >= self.next_try:
+                    if self.proc is not None:       # it died: back off if it keeps dying right away
+                        self.fails = self.fails + 1 if time.time() - self.started < 15 else 0
+                        self.next_try = time.time() + min(60, 2 ** self.fails) if self.fails else 0
+                        self.proc = None
+                        if self.fails:
+                            continue
                     self._spawn()
             time.sleep(2)
+    def shutdown(self, *_):
+        """The helper is stopping: take the server down with it."""
+        self.want = False
+        self._kill()
+        os._exit(0)
     def running(self):
         return self.want
     def start(self):
         with self.lock:
-            self.want = True
+            self.want, self.fails, self.next_try = True, 0, 0.0
             if self.proc is None or self.proc.poll() is not None:
                 self._spawn()
     def stop(self):
@@ -142,12 +212,22 @@ class Supervisor:
     def restart(self):
         with self.lock:
             self._kill()
-            self.want = True
+            self.want, self.fails, self.next_try = True, 0, 0.0
             self._spawn()
 
+class NoManager:
+    """You start the model server yourself; HMMS only watches it."""
+    controls = False
+    def running(self):
+        return True
+    def start(self):
+        raise RuntimeError("HMMS doesn't control this server")
+    stop = restart = start
+
 def make_manager():
-    kind = os.environ.get("HMMS_MANAGER") or ("launchd" if sys.platform == "darwin" else "systemd")
-    return {"launchd": Launchd, "systemd": Systemd, "supervisor": Supervisor}[kind]()
+    kind = os.environ.get("HMMS_MANAGER") or ("launchd" if sys.platform == "darwin" else
+                                              "supervisor" if WINDOWS else "systemd")
+    return {"launchd": Launchd, "systemd": Systemd, "supervisor": Supervisor, "none": NoManager}[kind]()
 
 # ---------- inspection ----------
 
@@ -209,7 +289,8 @@ def service_loaded():
     return MANAGER.running()
 
 def short(model_id):
-    return (model_id or "").split("/")[-1]
+    name = re.split(r"[\\/]", model_id or "")[-1]
+    return name[:-5] if name.lower().endswith(".gguf") else name
 
 # ---------- short display names: "Qwen2.5-7B-Instruct-4bit" -> "Qwen2.5" ----------
 _SIZE = re.compile(r"^(\d+(\.\d+)?[bmk]|a\d+(\.\d+)?b|\d+x\d+b|e\d+b)$", re.I)
@@ -282,6 +363,8 @@ def start_action(kind, model_id=None):
         if ACTION["busy"] and time.time() - ACTION["ts"] < 900:
             return 409, False, f"Busy: {ACTION['message']}"
         loaded = service_loaded()
+        if LLAMA and kind in ("load", "offload"):
+            return lc_action(kind, model_id)
         if kind == "load":
             if not model_id:
                 return 400, False, "No model given"
@@ -314,26 +397,30 @@ def start_action(kind, model_id=None):
             set_action(type="offload", model=model_id or cur, busy=True, ok=None, message=f"Offloading {name}")
             threading.Thread(target=_run_cmd, args=("Offload", MANAGER.restart, f"{name} offloaded"), daemon=True).start()
             return 202, True, f"Offloading {name}"
+        if kind in ("restart", "stop", "start") and not getattr(MANAGER, "controls", True):
+            return 409, False, f"HMMS doesn't control this {ENGINE} server (you start it yourself)"
         if kind == "restart":
-            fn, msg = MANAGER.restart, "Restarting MLX"
+            fn, msg = MANAGER.restart, f"Restarting {ENGINE}"
         elif kind == "stop":
             if not loaded:
-                return 409, False, "MLX is already stopped"
-            fn, msg = MANAGER.stop, "Stopping MLX"
+                return 409, False, f"{ENGINE} is already stopped"
+            fn, msg = MANAGER.stop, f"Stopping {ENGINE}"
         elif kind == "start":
             if loaded:
-                return 409, False, "MLX is already running"
-            fn, msg = MANAGER.start, "Starting MLX"
+                return 409, False, f"{ENGINE} is already running"
+            fn, msg = MANAGER.start, f"Starting {ENGINE}"
         else:
             return 404, False, "Unknown action"
         set_action(type=kind, model=None, busy=True, ok=None, message=msg)
-        done = {"restart": "MLX restarted", "stop": "MLX stopped", "start": "MLX started"}[kind]
+        done = {"restart": f"{ENGINE} restarted", "stop": f"{ENGINE} stopped", "start": f"{ENGINE} started"}[kind]
         threading.Thread(target=_run_cmd, args=(kind, fn, done), daemon=True).start()
         return 202, True, msg
 
 # ---------- status ----------
 
 def status():
+    if LLAMA:
+        return lc_status()
     loaded = service_loaded()
     mem, limit = mem_info()
     health, _ = get("/health")
@@ -387,7 +474,219 @@ def status():
     return {"server": server, "models": models, "activity": activity, "phase": phase, "current": model,
             "error": st.get("error") if server == "unhealthy" or phase in ("failed", "crashed") else None,
             "mem_gb": round(mem / GB), "limit_gb": round(limit / GB, 1),
-            "action": ACTION, "since": st.get("ts"), "time": time.time()}
+            "action": ACTION, "since": st.get("ts"), "time": time.time(),
+            "engine": ENGINE, "single": True, "controls": True}
+
+# ---------- llama.cpp backend (HMMS_BACKEND=llamacpp) ----------
+# Router mode: llama-server started without -m (with --models-dir / --models-preset or its cache). It lists
+#   every model with a status at GET /models, and loads / unloads them with POST /models/load, /models/unload.
+#   Several models can be loaded at once (--models-max).
+# Single-model mode: llama-server -m model.gguf. One model, live once /health says ok (503 while loading).
+
+LC_LAST = os.path.join(HERE, "llamacpp-last.json")
+_lc_act = {}
+
+def post(path, obj, timeout=30):
+    req = urllib.request.Request(MLX + path, data=json.dumps(obj).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:
+            return e.code, None
+    except Exception as e:
+        return None, {"error": str(e)}
+
+def _lc_state(v):
+    v = str((v.get("value") if isinstance(v, dict) else v) or "").lower()
+    if v in ("loaded", "ready", "running"):
+        return "live"
+    if v in ("loading", "starting"):
+        return "loading"
+    if v in ("failed", "error"):
+        return "failed"
+    return "dead"
+
+def _gguf_size(mid, meta=None):
+    if isinstance(meta, dict) and meta.get("size"):
+        return int(meta["size"])
+    if not mid:
+        return 0
+    if mid not in _sizes:
+        total, cands = 0, [mid] + ([os.path.join(MODELS_DIR, mid)] if MODELS_DIR else [])
+        for base in cands:
+            try:
+                if os.path.isfile(base):
+                    total = os.path.getsize(base)
+                elif os.path.isfile(base + ".gguf"):
+                    total = os.path.getsize(base + ".gguf")
+                elif os.path.isdir(base):
+                    total = sum(os.path.getsize(os.path.join(base, f)) for f in os.listdir(base)
+                                if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
+            except OSError:
+                pass
+            if total:
+                break
+        _sizes[mid] = total
+    return _sizes[mid]
+
+def _lc_remember(router, ids):
+    try:
+        if ids:
+            with open(LC_LAST, "w") as f:
+                json.dump({"router": router, "ids": ids}, f)
+    except Exception:
+        pass
+
+def lc_models():
+    """(router mode?, [{id, state, size}], /health code)"""
+    health, _ = get("/health")
+    code, data = get("/models")
+    items = [m for m in ((data or {}).get("data") or []) if isinstance(m, dict) and m.get("id")]
+    if code == 200 and any("status" in m for m in items):
+        out = [{"id": m["id"], "state": _lc_state(m.get("status")), "size": _gguf_size(m["id"], m.get("meta"))}
+               for m in items]
+        _lc_remember(True, [m["id"] for m in out])
+        return True, out, health
+    if code != 200 or not items:
+        code, data = get("/v1/models")
+        items = [m for m in ((data or {}).get("data") or []) if isinstance(m, dict) and m.get("id")]
+    if items:
+        m = items[0]
+        _lc_remember(False, [m["id"]])
+        state = "live" if health == 200 else "loading" if health == 503 else "dead"
+        return False, [{"id": m["id"], "state": state, "size": _gguf_size(m["id"], m.get("meta"))}], health
+    try:                                    # server down or still loading: show what it had
+        last = json.load(open(LC_LAST))
+    except Exception:
+        last = {}
+    state = "loading" if health == 503 else "dead"
+    return bool(last.get("router")), [{"id": i, "state": state, "size": _gguf_size(i)} for i in last.get("ids", [])], health
+
+def lc_activity(live_ids, router):
+    """[ACTIVITY] from GET /slots: a busy slot that hasn't written yet is reading, else writing."""
+    for mid in (live_ids if router else live_ids[:1]):
+        code, slots = get("/slots" + ("?model=" + urllib.parse.quote(mid) if router else ""), timeout=1)
+        if code != 200 or not isinstance(slots, list):
+            continue
+        for sl in slots:
+            if not isinstance(sl, dict) or not sl.get("is_processing"):
+                continue
+            nt = sl.get("next_token")
+            nt = (nt[0] if nt else {}) if isinstance(nt, list) else (nt or {})
+            n, now, key = int(nt.get("n_decoded") or 0), time.time(), (mid, sl.get("id"))
+            if n == 0:
+                _lc_act.pop(key, None)
+                return {"phase": "reading", "tokens": 0, "tps": 0, "progress": None}
+            prev = _lc_act.get(key)
+            tps = prev[2] if prev else 0
+            if prev and n > prev[0] and now > prev[1]:
+                inst = (n - prev[0]) / (now - prev[1])
+                tps = inst if not tps else tps * 0.6 + inst * 0.4
+            if not prev or n != prev[0]:
+                _lc_act[key] = (n, now, tps)
+            return {"phase": "writing", "tokens": n, "tps": round(tps, 1), "progress": None}
+    return {"phase": "idle"}
+
+def lc_status():
+    router, items, health = lc_models()
+    loaded = service_loaded()
+    controls = getattr(MANAGER, "controls", True)
+    if health == 200:
+        server = "up"
+    elif not loaded:
+        server = "stopped"
+    elif health == 503:
+        server = "starting"
+    elif health is None:
+        server = "starting" if controls else "down"
+    else:
+        server = "unhealthy"
+    ids = [m["id"] for m in items]
+    shorts = short_names(ids)
+    models = []
+    for m in items:
+        st = m["state"] if server in ("up", "starting") else "dead"
+        if st == "failed":
+            st = "dead"
+        if ACTION["busy"] and ACTION["type"] == "load" and ACTION["model"] == m["id"] and st == "dead":
+            st = "loading"
+        models.append({"id": m["id"], "name": short(m["id"]), "short": shorts.get(m["id"], short(m["id"])),
+                       "state": st, "progress": 1.0 if st == "live" else 0.0 if st == "loading" else None,
+                       "size_gb": round(m["size"] / GB, 1), "fits": True})
+    live = [m["id"] for m in models if m["state"] == "live"]
+    activity = lc_activity(live, router) if server == "up" and live else {"phase": "idle"}
+    mem, limit = mem_info()
+    failed = [short(m["id"]) for m in items if m["state"] == "failed"]
+    return {"server": server, "models": models, "activity": activity,
+            "phase": "loaded" if live else None, "current": live[0] if live else None,
+            "error": (f"{', '.join(failed)} failed to load" if failed else
+                      f"{ENGINE} answered HTTP {health}" if server == "unhealthy" else None),
+            "mem_gb": round(mem / GB), "limit_gb": round(limit / GB, 1),
+            "action": ACTION, "since": None, "time": time.time(),
+            "engine": ENGINE, "single": (not router) or MODELS_MAX == 1, "controls": controls, "router": router}
+
+def _lc_wait(model_id, want, timeout=900):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        time.sleep(1)
+        _, items, _ = lc_models()
+        st = next((m["state"] for m in items if m["id"] == model_id), None)
+        if st == want:
+            return True, None
+        if st == "failed":
+            return False, "failed to load (see the llama-server log)"
+    return False, "timed out"
+
+def _lc_run(kind, model_id):
+    name = short(model_id)
+    code, body = post("/models/" + kind, {"model": model_id}, timeout=60)
+    if code != 200:
+        err = (body or {}).get("error") if isinstance(body, dict) else None
+        err = err.get("message") if isinstance(err, dict) else err
+        return set_action(busy=False, ok=False, message=f"{kind.capitalize()} failed: {name} ({err or code})")
+    ok, why = _lc_wait(model_id, "live" if kind == "load" else "dead")
+    if ok:
+        set_action(busy=False, ok=True, message=f"{name} is live" if kind == "load" else f"{name} offloaded")
+    else:
+        set_action(busy=False, ok=False, message=f"{name} {why}")
+
+def lc_action(kind, model_id):
+    """Called with _lock held. Returns (http_code, ok, message)."""
+    router, items, health = lc_models()
+    controls = getattr(MANAGER, "controls", True)
+    if not model_id and kind == "offload":
+        model_id = next((m["id"] for m in items if m["state"] == "live"), None)
+    if not model_id:
+        return 400, False, "No model given"
+    name = short(model_id)
+    if router:
+        if health != 200:
+            return 409, False, f"{ENGINE} isn't running. Start it first"
+        if model_id not in [m["id"] for m in items]:
+            return 404, False, f"{name} isn't one of {ENGINE}'s models"
+        verb = "Loading" if kind == "load" else "Offloading"
+        set_action(type=kind, model=model_id, busy=True, ok=None, message=f"{verb} {name}")
+        threading.Thread(target=_lc_run, args=(kind, model_id), daemon=True).start()
+        return 202, True, f"{verb} {name}"
+    # single-model mode: the only way to change what's loaded is to stop / start the server
+    if not controls:
+        return 409, False, ("This llama-server runs one model and HMMS doesn't control it. "
+                            "Run llama-server in router mode (no -m, use --models-dir) to switch models")
+    if kind == "offload":
+        if not service_loaded():
+            return 409, False, f"{ENGINE} is stopped. Nothing is loaded"
+        set_action(type="offload", model=model_id, busy=True, ok=None, message=f"Offloading {name}")
+        threading.Thread(target=_run_cmd, args=("Offload", MANAGER.stop, f"{name} offloaded"), daemon=True).start()
+        return 202, True, f"Offloading {name}"
+    if service_loaded() and health == 200:
+        return 409, False, f"{name} is already live (this llama-server runs one model)"
+    set_action(type="load", model=model_id, busy=True, ok=None, message=f"Loading {name}")
+    threading.Thread(target=_run_cmd, args=("Load", MANAGER.start, f"{name} is starting"), daemon=True).start()
+    return 202, True, f"Loading {name}"
 
 # ---------- http ----------
 
@@ -424,5 +723,23 @@ class H(BaseHTTPRequestHandler):
 MANAGER = None
 
 if __name__ == "__main__":
+    if sys.stderr is None:                  # pythonw on Windows: no console, keep errors in a log
+        sys.stdout = sys.stderr = open(os.path.join(HERE, "helper.log"), "a", buffering=1)
     MANAGER = make_manager()
-    ThreadingHTTPServer((HOST, PORT), H).serve_forever()
+    if isinstance(MANAGER, Supervisor):
+        for sig in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
+            if hasattr(signal, sig):
+                try:
+                    signal.signal(getattr(signal, sig), MANAGER.shutdown)
+                except Exception:
+                    pass
+    for attempt in range(120):              # at boot the address (e.g. Tailscale) may not exist yet
+        try:
+            httpd = ThreadingHTTPServer((HOST, PORT), H)
+            break
+        except OSError as e:
+            if attempt == 119:
+                raise
+            print(f"Can't listen on {HOST}:{PORT} yet ({e}); retrying", file=sys.stderr, flush=True)
+            time.sleep(5)
+    httpd.serve_forever()

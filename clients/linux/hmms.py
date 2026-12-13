@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""HMMS (Hermes MLX Model Status) for Linux: an always-on-top LED pill for the MLX models on your MLX machine.
+"""HMMS (Hermes MLX Model Status) for Linux: an always-on-top LED pill for the models on your MLX or llama.cpp server.
 https://github.com/mohanad-bahshwan/HMMS
 
   Click a model            -> menu: Load / Offload / Hide (full name in the menu header)
   Hover a model            -> its full name slides out under the pill
-  Power button / right-click -> Restart / Stop / Start MLX, choose which models to show
+  Power button / right-click -> Restart / Stop / Start the server, choose which models to show
   Chevron on the right     -> slide the pill away to the right edge; click the arrow tab to bring it back
   Drag the pill to move it (position is remembered)
   Follows Hermes (if chosen at install): appears while Hermes runs, disappears when it stops
@@ -216,6 +216,7 @@ class Chip:
 class Widget:
     def __init__(self):
         self.text = Text()
+        self.engine = "MLX"          # set from the server's status: "MLX" or "llama.cpp"
         self.cfg = {"hidden": [], "x": None, "y": None, "collapsed": False,
                     "server": None, "follow_hermes": False, "hermes_gateway": False}
         try:
@@ -254,13 +255,14 @@ class Widget:
                 self.last = None
         else:
             self.fails, self.last = 0, s
+            self.engine = s.get("engine") or "MLX"
         s = self.last
         models = [m for m in (s["models"] if s else []) if m["id"] not in self.cfg["hidden"]]
         order = "<offline>" if s is None else ("<empty>" if not models else "|".join(m["id"] for m in models))
         if order != self.order:
             self.order, old, self.chips = order, self.chips, {}
             if s is None:
-                self.chips["<offline>"] = Chip({"id": "<offline>", "name": "MLX unreachable", "state": "unknown"})
+                self.chips["<offline>"] = Chip({"id": "<offline>", "name": f"{self.engine} unreachable", "state": "unknown"})
             elif not models:
                 self.chips["<empty>"] = Chip({"id": "<empty>", "name": "No models shown", "state": "unknown"})
             else:
@@ -350,7 +352,7 @@ class Widget:
         """Positions inside the pill (origin = pill top-left). Returns (pill_w, items)."""
         items, x = [], 6
         badge, bcol, badge_col = self.brand()
-        bw = 10 + self.text.width(cr, "MLX", 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
+        bw = 10 + self.text.width(cr, f"{self.engine}", 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
         items.append(("brand", None, x, bw)); x += bw
         items.append(("div", None, x + 2, 1)); x += 9
         for c in self.chips.values():
@@ -408,9 +410,9 @@ class Widget:
             x = x0 + ix
             if kind == "brand":
                 badge, bcol, badge_col = self.brand()
-                self.text.draw(cr, "MLX", x + 10, cy, 10.5, "bold", bcol)
+                self.text.draw(cr, f"{self.engine}", x + 10, cy, 10.5, "bold", bcol)
                 if badge:
-                    self.text.draw(cr, badge, x + 15 + self.text.width(cr, "MLX", 10.5, "bold"), cy, 10, "semibold", badge_col)
+                    self.text.draw(cr, badge, x + 15 + self.text.width(cr, f"{self.engine}", 10.5, "bold"), cy, 10, "semibold", badge_col)
                 self.regions.append(("brand", None, x, y0, iw, 40))
             elif kind == "div":
                 cr.set_source_rgba(1, 1, 1, 0.12); cr.rectangle(x, y0 + 8, 1, 24); cr.fill()
@@ -881,11 +883,11 @@ class Shell:
                          f"{state}   ·   {m.get('size_gb', '?')} GB</span>", header=True)
         self._sep(menu)
         if s["server"] == "stopped":
-            self._item(menu, "MLX is stopped", sensitive=False)
-            self._item(menu, "<span foreground='#7CFFA4'>Start MLX</span>", lambda: self.action("start"))
+            self._item(menu, f"{self.w.engine} is stopped", sensitive=False)
+            self._item(menu, f"<span foreground='#7CFFA4'>Start {self.w.engine}</span>", lambda: self.action("start"))
         elif s["server"] == "unhealthy":
-            self._item(menu, "<span foreground='#FF8A8E'>MLX crashed</span>", sensitive=False)
-            self._item(menu, "Restart MLX", lambda: self.action("restart"))
+            self._item(menu, f"<span foreground='#FF8A8E'>{self.w.engine} crashed</span>", sensitive=False)
+            self._item(menu, f"Restart {self.w.engine}", lambda: self.action("restart"))
         elif not m.get("fits", True):
             self._item(menu, f"<span foreground='#FF8A8E'>Too big: {m.get('size_gb')} GB, only {s.get('mem_gb')} GB available</span>", sensitive=False)
         elif m["state"] == "live":
@@ -893,9 +895,11 @@ class Shell:
         elif m["state"] == "loading":
             self._item(menu, "<span foreground='#6FB8FF'>Revving up…</span>", sensitive=False)
         elif s["server"] != "up":
-            self._item(menu, "<span foreground='#FFC94D'>MLX is starting…</span>", sensitive=False)
+            self._item(menu, f"<span foreground='#FFC94D'>{self.w.engine} is starting…</span>", sensitive=False)
         else:
             cur = [x for x in s["models"] if x["state"] == "live" and x["id"] != cid]
+            if s.get("single") is False:
+                cur = []
             sub = f"\n<span size='small' foreground='#888888'>Unloads {esc(cur[0].get('short') or cur[0]['name'])}</span>" if cur else ""
             self._item(menu, f"<span foreground='#6FB8FF'>Load</span>{sub}", lambda: self.action("load", cid))
         self._sep(menu)
@@ -909,20 +913,20 @@ class Shell:
         s = w.last
         server = s["server"] if s else "unreachable"
         label = {"up": "Running", "unhealthy": "Crashed: restart it", "stopped": "Stopped", "down": "Starting",
-                 "starting": "Starting", "unreachable": "MLX unreachable"}.get(server, server)
+                 "starting": "Starting", "unreachable": f"{self.w.engine} unreachable"}.get(server, server)
         menu = self._menu()
-        self._item(menu, f"<span size='small' weight='bold' foreground='#888888'>MLX SERVER  ·  {label.upper()}</span>", header=True)
+        self._item(menu, f"<span size='small' weight='bold' foreground='#888888'>{self.w.engine.upper()} SERVER  ·  {label.upper()}</span>", header=True)
         online = s is not None
         def confirm(text, color, kind):
             it = self._item(menu, f"<span foreground='{color}'>{text}</span>", sensitive=online)
             sub = self._menu()
-            self._item(sub, f"<span foreground='{color}'>Yes, {text.split()[0].lower()} MLX</span>", lambda: self.action(kind))
+            self._item(sub, f"<span foreground='{color}'>Yes, {text.split()[0].lower()} {self.w.engine}</span>", lambda: self.action(kind))
             it.set_submenu(sub)
-        confirm("Restart MLX", "#E6E6E6", "restart")
+        confirm(f"Restart {self.w.engine}", "#E6E6E6", "restart")
         if server == "stopped":
-            confirm("Start MLX", "#7CFFA4", "start")
+            confirm(f"Start {self.w.engine}", "#7CFFA4", "start")
         else:
-            confirm("Stop MLX", "#FF8A8E", "stop")
+            confirm(f"Stop {self.w.engine}", "#FF8A8E", "stop")
         self._sep(menu)
         self._item(menu, "<span size='small' weight='bold' foreground='#888888'>SHOW IN PILL</span>", header=True)
         ids = [m["id"] for m in s["models"]] if s else []
@@ -964,8 +968,8 @@ class Shell:
         return False
 
     def action(self, kind, model=None):
-        verb = {"load": "Loading", "offload": "Offloading", "restart": "Restarting MLX", "stop": "Stopping MLX", "start": "Starting MLX"}[kind]
-        self.w.toast(f"{verb} {model.split('/')[-1]}…" if model else f"{verb}…", "warn")
+        verb = {"load": "Loading", "offload": "Offloading", "restart": f"Restarting {self.w.engine}", "stop": f"Stopping {self.w.engine}", "start": f"Starting {self.w.engine}"}[kind]
+        self.w.toast(f"{verb} {model.replace(chr(92), '/').split('/')[-1]}…" if model else f"{verb}…", "warn")
         def run():
             url = f"{BASE}/action/{kind}" + (f"?model={urllib.parse.quote(model)}" if model else "")
             req = urllib.request.Request(url, data=b"", method="POST", headers={"X-ModelState": "1"})
@@ -978,7 +982,7 @@ class Shell:
                 except Exception:
                     body = {"ok": False, "message": f"Error {e.code}"}
             except Exception:
-                body = {"ok": False, "message": "Couldn't reach the MLX server"}
+                body = {"ok": False, "message": f"Couldn't reach the {self.w.engine} server"}
             msg = body.get("message", "")
             self.GLib.idle_add(lambda: (self.w.toast(msg + ("…" if body.get("ok") else ""), "warn" if body.get("ok") else "err"), False)[1])
         threading.Thread(target=run, daemon=True).start()
@@ -1037,8 +1041,16 @@ def render_test(path):
     frames.append(frame("[ACTIVITY] reading the prompt 64%", status(base, activity={"phase": "reading", "progress": 0.64}), t_extra=0.4))
     frames.append(frame("[ACTIVITY] writing the reply", status(base, activity={"phase": "writing", "tps": 23.1})))
     frames.append(frame("hovering Qwen3.6: full name below", status(base), hover=base[1]["id"]))
+    lc = [{"id": "Qwen3-8B-Q4_K_M", "name": "Qwen3-8B-Q4_K_M", "short": "Qwen3", "state": "live", "progress": 1.0,
+           "size_gb": 5.0, "fits": True},
+          {"id": "gemma-3-12b-it-Q4_K_M", "name": "gemma-3-12b-it-Q4_K_M", "short": "gemma-3", "state": "live",
+           "progress": 1.0, "size_gb": 7.3, "fits": True},
+          {"id": "Llama-3.2-3B-Instruct-Q8_0", "name": "Llama-3.2-3B-Instruct-Q8_0", "short": "Llama-3.2",
+           "state": "dead", "progress": None, "size_gb": 3.4, "fits": True}]
+    frames.append(frame("llama.cpp (router mode: several models live at once)",
+                        dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
     st = copy.deepcopy(base); st[0]["state"] = "dead"
-    frames.append(frame("MLX stopped", status(st, server="stopped")))
+    frames.append(frame("MLX stopped", dict(status(st, server="stopped"), engine="MLX")))
     w.order = None
     w.fails = 3
     frames.append(frame("MLX unreachable", None))

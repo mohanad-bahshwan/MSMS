@@ -1,0 +1,334 @@
+# HMMS (Hermes MLX Model Status): the server part for Windows, for llama.cpp (llama-server).
+# Run it in PowerShell on the Windows PC that runs llama.cpp:
+#   irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.ps1 | iex
+# Uninstall:
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.ps1))) -Uninstall
+#
+# Installs into %LOCALAPPDATA%\HMMS-Server:
+#   status_server.py  the HMMS helper (port 8090) the widgets talk to. It runs llama-server for you
+#                     (restarting it if it stops), or only watches one you start yourself.
+#   start.ps1         starts the helper; a Startup shortcut runs it at login.
+# The helper needs Python 3.8+ (standard library only). The installer offers to install Python and llama.cpp with winget.
+param([switch]$Uninstall)
+& {   # own scope: nothing leaks into your PowerShell session when run through iex
+$ErrorActionPreference = "Stop"
+$RAW   = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+$dir   = Join-Path $env:LOCALAPPDATA "HMMS-Server"
+$lnk   = Join-Path ([Environment]::GetFolderPath("Startup")) "HMMS Server.lnk"
+$ps    = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+$rule  = "HMMS (llama.cpp + helper)"
+$utf8  = New-Object System.Text.UTF8Encoding $false
+$utf8b = New-Object System.Text.UTF8Encoding $true
+
+function Ask($q, $def) {
+    if ($def) { $a = Read-Host "$q [$def]" } else { $a = Read-Host $q }
+    if ([string]::IsNullOrWhiteSpace($a)) { return $def } else { return $a.Trim().Trim('"') }
+}
+function YesNo($q, $def) {
+    $hint = "y/N"; if ($def) { $hint = "Y/n" }
+    $a = Read-Host "$q ($hint)"
+    if ([string]::IsNullOrWhiteSpace($a)) { return $def }
+    return $a.Trim() -match '^(y|yes)$'
+}
+function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Write-Host $t } }
+function Q($s) { return "'" + ($s -replace "'", "''") + "'" }      # single-quoted PowerShell string
+function Split-Cmd($s) {
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($s, '"([^"]*)"|(\S+)')) {
+        if ($m.Groups[1].Success) { $out.Add($m.Groups[1].Value) } else { $out.Add($m.Groups[2].Value) }
+    }
+    return ,$out
+}
+function Stop-Helper {
+    Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
+        Where-Object { $_.CommandLine -like "*HMMS-Server*status_server.py*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $pidFile = Join-Path $dir "server.pid"
+    if (Test-Path $pidFile) {
+        $id = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if ($id -match '^\d+$' -and (Get-Process -Id $id -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like "llama*" })) {
+            & taskkill.exe /PID $id /T /F 2>$null | Out-Null
+        }
+    }
+}
+function Set-Firewall($add, $ports) {
+    $body = "Remove-NetFirewallRule -DisplayName '$rule' -ErrorAction SilentlyContinue"
+    if ($add) {
+        $body += "; New-NetFirewallRule -DisplayName '$rule' -Direction Inbound -Protocol TCP -LocalPort $($ports -join ',') " +
+                 "-RemoteAddress LocalSubnet,100.64.0.0/10 -Action Allow -Profile Any | Out-Null"
+    }
+    try { Start-Process $ps -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", $body; return $true }
+    catch { return $false }
+}
+function Find-Python {
+    $cands = New-Object System.Collections.Generic.List[string]
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        try { $p = & py -3 -c "import sys; print(sys.executable)" 2>$null; if ($p) { $cands.Add(([string]$p).Trim()) } } catch {}
+    }
+    foreach ($n in "python", "python3") {
+        $c = Get-Command $n -ErrorAction SilentlyContinue
+        if ($c -and $c.Source -notmatch 'WindowsApps') { $cands.Add($c.Source) }   # skip the Microsoft Store stub
+    }
+    Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe", "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | ForEach-Object { $cands.Add($_.FullName) }
+    foreach ($c in $cands) {
+        try { if ((& $c -c "import sys; print(sys.version_info >= (3, 8))" 2>$null) -match 'True') { return $c } } catch {}
+    }
+    return $null
+}
+function Find-Llama {
+    $c = Get-Command llama-server -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    $g = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\ggml.llamacpp*\llama-server.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($g) { return $g.FullName }
+    return $null
+}
+function Refresh-Path {
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+}
+
+# ======================= uninstall =======================
+if ($Uninstall) {
+    Stop-Helper
+    Remove-Item $lnk -Force -ErrorAction SilentlyContinue
+    if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) {
+        Say "  Removing the firewall rule (Windows will ask for permission)..."
+        Set-Firewall $false @() | Out-Null
+    }
+    Start-Sleep -Milliseconds 500
+    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+    Say "HMMS server part removed. Start llama-server yourself again the way you did before."
+    return
+}
+
+Say ""
+Say "  HMMS  -  Hermes MLX Model Status  (server part, llama.cpp on Windows)" Cyan
+Say "  Runs your llama-server through HMMS and starts the helper the widgets talk to."
+Say ""
+
+# ======================= what we had before =======================
+$prev = $null
+$prevPath = Join-Path $dir "settings.json"
+if (Test-Path $prevPath) { try { $prev = Get-Content $prevPath -Raw | ConvertFrom-Json } catch {} }
+
+$running = @(Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" -ErrorAction SilentlyContinue)
+$runPids = $running | ForEach-Object { $_.ProcessId }
+$top = $running | Where-Object { $runPids -notcontains $_.ParentProcessId } | Select-Object -First 1   # not a router's child
+
+$exe = $null; $model = $null; $modelsDir = $null; $listen = $null; $port = $null; $extra = @()
+if ($prev) {
+    $exe = $prev.llama; $model = $prev.model; $modelsDir = $prev.models_dir; $listen = $prev.listen; $port = $prev.port
+    if ($prev.extra) { $extra = @($prev.extra) }
+} elseif ($top) {
+    Say "  Found a running llama-server (PID $($top.ProcessId)). Reusing its settings."
+    $exe = $top.ExecutablePath
+    $tok = Split-Cmd $top.CommandLine
+    $i = 1
+    while ($i -lt $tok.Count) {
+        $a = $tok[$i]; $v = $null; if ($i + 1 -lt $tok.Count) { $v = $tok[$i + 1] }
+        switch -Regex ($a) {
+            '^(-m|--model)$'      { $model = $v; $i += 2; continue }
+            '^--models-dir$'      { $modelsDir = $v; $i += 2; continue }
+            '^--host$'            { $listen = $v; $i += 2; continue }
+            '^--port$'            { $port = $v; $i += 2; continue }
+            '^--models-max$'      { $i += 2; continue }
+            default               { $extra += $a; $i += 1 }
+        }
+    }
+}
+
+# ======================= llama-server =======================
+if (-not $exe -or -not (Test-Path $exe)) { $exe = Find-Llama }
+if (-not $exe) {
+    Say "  llama.cpp (llama-server.exe) wasn't found."
+    if ((Get-Command winget -ErrorAction SilentlyContinue) -and (YesNo "  Install llama.cpp now with winget?" $true)) {
+        & winget install --id ggml.llamacpp -e --accept-source-agreements --accept-package-agreements | Out-Host
+        Refresh-Path
+        $exe = Find-Llama
+    }
+    while (-not $exe) {
+        $t = Ask "  Full path of llama-server.exe (from https://github.com/ggml-org/llama.cpp/releases)" ""
+        if ($t -and (Test-Path $t)) { $exe = (Resolve-Path $t).Path } else { Say "  Not found: $t" Red }
+    }
+}
+Say "  llama-server: $exe"
+
+# ======================= Python for the helper =======================
+$python = Find-Python
+if (-not $python) {
+    Say "  The HMMS helper needs Python 3 (nothing else)."
+    if ((Get-Command winget -ErrorAction SilentlyContinue) -and (YesNo "  Install Python 3.12 now with winget?" $true)) {
+        & winget install --id Python.Python.3.12 -e --scope user --accept-source-agreements --accept-package-agreements | Out-Host
+        Refresh-Path
+        $python = Find-Python
+    }
+    if (-not $python) { throw "Install Python 3 from https://www.python.org/downloads/ (tick 'Add to PATH'), then run this again." }
+}
+$pythonw = Join-Path (Split-Path $python) "pythonw.exe"
+if (-not (Test-Path $pythonw)) { $pythonw = $python }
+Say "  Python: $python"
+
+# ======================= how to run it =======================
+Say ""
+Say "  How should llama-server run?"
+Say "    1) Router mode (recommended): every .gguf in a folder shows in the pill; load and offload any of them."
+Say "    2) One model file, like 'llama-server -m model.gguf'. The pill shows it live or dead."
+$modeDef = "1"; if ($prev -and $prev.mode -eq "single") { $modeDef = "2" }
+$mode = "router"; if ((Ask "  Choose 1 or 2" $modeDef) -eq "2") { $mode = "single" }
+
+if ($mode -eq "router") {
+    if (-not $modelsDir -and $model) { $modelsDir = Split-Path $model }
+    if (-not $modelsDir) { $modelsDir = Join-Path $env:USERPROFILE "models" }
+    while ($true) {
+        $modelsDir = Ask "  Folder with your .gguf models" $modelsDir
+        $ggufs = @(Get-ChildItem $modelsDir -Recurse -Depth 1 -Filter *.gguf -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'mmproj' })
+        if ($ggufs.Count -gt 0) {
+            Say "  Found $($ggufs.Count) model(s): $((($ggufs | Select-Object -First 6).BaseName) -join ', ')$(if ($ggufs.Count -gt 6) { ', ...' })"
+            break
+        }
+        Say "  No .gguf files in $modelsDir" Red
+        if (-not (YesNo "  Pick another folder?" $true)) { break }
+    }
+    $maxDef = "1"; if ($prev -and $prev.models_max) { $maxDef = [string]$prev.models_max }
+    $modelsMax = Ask "  How many models may be loaded at once? (1 = loading one unloads the other)" $maxDef
+} else {
+    while ($true) {
+        $model = Ask "  Model file (.gguf)" $model
+        if ($model -and (Test-Path $model)) { $model = (Resolve-Path $model).Path; break }
+        Say "  Not found: $model" Red
+    }
+    $modelsDir = Split-Path $model
+    $modelsMax = "1"
+}
+
+$managed = $true
+if ($top -and -not $prev) {
+    Say ""
+    Say "  HMMS can run llama-server for you, so you can load, offload, restart and stop it from the pill."
+    Say "  It will close the llama-server running now (PID $($top.ProcessId)) and start it the same way."
+    $managed = YesNo "  Let HMMS run llama-server?" $true
+} elseif ($prev) { $managed = [bool]$prev.managed }
+
+# ======================= address =======================
+if (-not $listen) {
+    $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+    if (Test-Path $ts) { try { $listen = (& $ts ip -4 2>$null | Select-Object -First 1) } catch {} }
+    if (-not $listen) {
+        try { $listen = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress } catch {}
+    }
+    if (-not $listen) { $listen = "127.0.0.1" }
+}
+Say ""
+Say "  The address must be reachable from the machines running Hermes (a Tailscale or LAN address)."
+Say "  Anyone who can reach it can see and switch your models, so don't use a public address."
+$listen = Ask "  Address to listen on" $listen
+# 0.0.0.0 means "every address": connect locally through 127.0.0.1, tell others the LAN / Tailscale address
+$local = $listen; $reach = $listen
+if ($listen -in @("0.0.0.0", "::", "[::]")) {
+    $local = "127.0.0.1"; $reach = $env:COMPUTERNAME
+    $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+    if (Test-Path $ts) { try { $t = (& $ts ip -4 2>$null | Select-Object -First 1); if ($t) { $reach = $t } } catch {} }
+}
+if (-not $port) { $port = "8080" }
+$port  = Ask "  llama-server port" $port
+$hDef = "8090"; if ($prev -and $prev.hport) { $hDef = [string]$prev.hport }
+$hport = Ask "  HMMS helper port" $hDef
+$extraStr = Ask "  Extra llama-server options (e.g. -ngl 99 -c 8192), Enter for none" (($extra | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join " ")
+$extra = @(); if ($extraStr) { $extra = @(Split-Cmd $extraStr) }
+
+# ======================= files =======================
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Stop-Helper
+Invoke-WebRequest -UseBasicParsing "$RAW/server/status_server.py" -OutFile (Join-Path $dir "status_server.py")
+
+$cmd = New-Object System.Collections.Generic.List[string]
+$cmd.Add($exe)
+if ($mode -eq "router") { $cmd.Add("--models-dir"); $cmd.Add($modelsDir); $cmd.Add("--models-max"); $cmd.Add($modelsMax) }
+else { $cmd.Add("-m"); $cmd.Add($model) }
+$cmd.Add("--host"); $cmd.Add($listen); $cmd.Add("--port"); $cmd.Add($port)
+foreach ($e in $extra) { $cmd.Add($e) }
+[IO.File]::WriteAllText((Join-Path $dir "server-cmd.json"), (ConvertTo-Json -InputObject ([string[]]$cmd.ToArray()) -Compress), $utf8)
+
+$settings = [ordered]@{ engine = "llamacpp"; llama = $exe; mode = $mode; model = $model; models_dir = $modelsDir; models_max = $modelsMax
+                        listen = $listen; port = $port; hport = $hport; extra = $extra; managed = $managed }
+[IO.File]::WriteAllText($prevPath, ($settings | ConvertTo-Json), $utf8)
+
+$manager = "none"; if ($managed) { $manager = "supervisor" }
+$mmax = ""; if ($mode -eq "router") { $mmax = $modelsMax }
+$start = @"
+# Starts the HMMS helper (written by the HMMS server installer; run it again to change settings).
+`$env:HMMS_BACKEND = 'llamacpp'
+`$env:HMMS_MANAGER = $(Q $manager)
+`$env:HMMS_HOST = $(Q $listen)
+`$env:HMMS_PORT = $(Q $hport)
+`$env:HMMS_SERVER_URL = $(Q "http://${local}:$port")
+`$env:HMMS_MODELS_DIR = $(Q $modelsDir)
+`$env:HMMS_MODELS_MAX = $(Q $mmax)
+`$env:HMMS_SERVER_CMD_FILE = $(Q (Join-Path $dir 'server-cmd.json'))
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
+    Where-Object { `$_.CommandLine -like '*HMMS-Server*status_server.py*' } |
+    ForEach-Object { Stop-Process -Id `$_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 500
+Start-Process -FilePath $(Q $pythonw) -ArgumentList $(Q ('"' + (Join-Path $dir 'status_server.py') + '"')) -WorkingDirectory $(Q $dir) -WindowStyle Hidden
+"@
+$startPath = Join-Path $dir "start.ps1"
+[IO.File]::WriteAllText($startPath, $start, $utf8b)
+
+$sh = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+$sh.TargetPath = $ps
+$sh.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$startPath`""
+$sh.WorkingDirectory = $dir
+$sh.WindowStyle = 7
+$sh.Description = "HMMS server part (llama.cpp)"
+$sh.Save()
+
+# ======================= firewall =======================
+if ($listen -ne "127.0.0.1" -and -not (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue)) {
+    Say ""
+    Say "  Windows Firewall blocks other machines from reaching ports $port and $hport."
+    if (YesNo "  Allow them from your LAN and Tailscale only? (Windows will ask for permission)" $true) {
+        if (-not (Set-Firewall $true @($port, $hport))) { Say "  Skipped. If Hermes can't connect, allow ports $port and $hport in Windows Firewall." Yellow }
+    }
+}
+
+# ======================= start =======================
+if ($managed -and $top) {
+    Say "  Closing the llama-server you started (PID $($top.ProcessId))..."
+    & taskkill.exe /PID $top.ProcessId /T /F 2>$null | Out-Null
+    Start-Sleep -Seconds 1
+}
+& $ps -NoProfile -ExecutionPolicy Bypass -File $startPath
+
+Say ""
+Write-Host -NoNewline "  Starting llama-server "
+$st = $null
+for ($i = 0; $i -lt 90; $i++) {
+    try {
+        $st = Invoke-RestMethod -TimeoutSec 3 "http://${local}:$hport/status"
+        if ($st.server -eq "up" -and ($mode -eq "router" -or @($st.models | Where-Object { $_.state -eq "live" }).Count -gt 0)) { break }
+    } catch {}
+    Write-Host -NoNewline "."
+    Start-Sleep -Seconds 2
+}
+Say ""
+if ($st -and $st.server -eq "up") {
+    Say "  HMMS server part is running." Green
+    $ids = @($st.models | ForEach-Object { $_.id })
+    if ($mode -eq "router" -and $ids.Count -gt 0) {
+        Say ""
+        Say "  In router mode, Hermes picks the model by name. Set Hermes's model to one of these:"
+        $ids | ForEach-Object { Say "    $_" }
+    }
+} else {
+    Say "  Installed, but llama-server isn't answering yet. Logs: $dir\llama-server.log and $dir\helper.log" Yellow
+}
+Say ""
+Say "  Point Hermes at:      http://${reach}:$port/v1"
+Say "  HMMS helper address:  http://${reach}:$hport"
+Say ""
+Say "  Now, on each machine where you use Hermes, run ONE line:"
+Say "    Linux:                 curl -fsSL $RAW/clients/linux/install.sh | bash"
+Say "    Windows (PowerShell):  irm $RAW/clients/windows/install.ps1 | iex"
+Say ""
+if (-not $managed) { Say "  You start llama-server yourself: HMMS shows its state but can't load, offload or restart it." Yellow }
+}

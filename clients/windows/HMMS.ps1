@@ -1,8 +1,8 @@
-# HMMS (Hermes MLX Model Status) - always-on-top LED pill for the MLX models on your MLX machine.
+# HMMS (Hermes MLX Model Status) - always-on-top LED pill for the models on your MLX or llama.cpp server.
 #   https://github.com/mohanad-bahshwan/HMMS
 #   Click a model        -> menu: Load / Offload / Hide (the server holds one model at a time)
 #   Loading              -> LED and pill flash blue, faster as the weights come in; green flash = locked and loaded
-#   Power button / right-click -> Restart / Stop / Start MLX, choose which models to show
+#   Power button / right-click -> Restart / Stop / Start the server, choose which models to show
 #   Drag the pill to move it (position is remembered)
 #   Chevron on the right  -> slide the pill away to the right edge; click the arrow tab to bring it back
 #   Follows Hermes: the pill appears while Hermes (CLI or desktop app) runs and disappears when it stops
@@ -79,7 +79,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
           <Rectangle Width="1" Margin="2,7,6,7" Fill="#1FFFFFFF"/>
           <StackPanel x:Name="Chips" Orientation="Horizontal"/>
           <Rectangle Width="1" Margin="4,7,4,7" Fill="#1FFFFFFF"/>
-          <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Background="Transparent" Cursor="Hand" ToolTip="MLX controls">
+          <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Background="Transparent" Cursor="Hand" ToolTip="Server controls">
             <TextBlock x:Name="PowerGlyph" Text="&#xE7E8;" FontFamily="$ICON" FontSize="13" Foreground="#B3FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
           <Border x:Name="CollapseBtn" Width="24" Height="30" CornerRadius="12" Background="Transparent" Cursor="Hand" ToolTip="Hide to the right" Margin="1,0,0,0">
@@ -490,7 +490,7 @@ function Disarm {
 function Chip-Click($id) {
     if ($id.StartsWith("<")) { Build-Menu; $Menu.IsOpen = $true; return }
     $chip = $script:chipMap[$id]; if (-not $chip) { return }
-    if ($script:last -eq $null) { Show-Toast "Can't reach the MLX server" "err"; Shake $chip.root; return }
+    if ($script:last -eq $null) { Show-Toast "Can't reach the $($script:engine) server" "err"; Shake $chip.root; return }
     $Menu.IsOpen = $false
     Build-ModelMenu $chip.model
     $ModelMenu.PlacementTarget = $chip.root
@@ -517,11 +517,11 @@ function Build-ModelMenu($m) {
     New-MenuSep $box
 
     if ($s.server -eq "stopped") {
-        New-MenuRow ([char]0xE71A) "MLX is stopped" "none" "#99FFFFFF" $false $box | Out-Null
-        New-MenuRow ([char]0xE768) "Start MLX" "do:start" "#7CFFA4" $true $box | Out-Null
+        New-MenuRow ([char]0xE71A) "$($script:engine) is stopped" "none" "#99FFFFFF" $false $box | Out-Null
+        New-MenuRow ([char]0xE768) "Start $($script:engine)" "do:start" "#7CFFA4" $true $box | Out-Null
     } elseif ($s.server -eq "unhealthy") {
-        New-MenuRow ([char]0xE7BA) "MLX crashed" "none" "#FF8A8E" $false $box | Out-Null
-        New-MenuRow ([char]0xE72C) "Restart MLX" "do:restart" "#E6FFFFFF" $true $box | Out-Null
+        New-MenuRow ([char]0xE7BA) "$($script:engine) crashed" "none" "#FF8A8E" $false $box | Out-Null
+        New-MenuRow ([char]0xE72C) "Restart $($script:engine)" "do:restart" "#E6FFFFFF" $true $box | Out-Null
     } elseif (-not $m.fits) {
         New-MenuRow ([char]0xE72E) "Too big: $($m.size_gb) GB, only $($s.mem_gb) GB available" "none" "#FF8A8E" $false $box | Out-Null
     } elseif ($m.state -eq "live") {
@@ -529,11 +529,11 @@ function Build-ModelMenu($m) {
     } elseif ($m.state -eq "loading") {
         New-MenuRow ([char]0xE895) "Revving up..." "none" "#6FB8FF" $false $box | Out-Null
     } elseif ($s.server -ne "up") {
-        New-MenuRow ([char]0xE895) "MLX is starting..." "none" "#FFC94D" $false $box | Out-Null
+        New-MenuRow ([char]0xE895) "$($script:engine) is starting..." "none" "#FFC94D" $false $box | Out-Null
     } else {
         New-MenuRow ([char]0xE768) "Load" "load:$($m.id)" "#6FB8FF" $true $box | Out-Null
         $cur = @($s.models | Where-Object { $_.state -eq "live" -and $_.id -ne $m.id })
-        if ($cur.Count -gt 0) {
+        if ($cur.Count -gt 0 -and $s.single -ne $false) {
             $n = New-Object System.Windows.Controls.TextBlock
             $n.Text = "Unloads $($cur[0].name)"; $n.FontFamily = $FONT; $n.FontSize = 10.5
             $n.Foreground = B "#73FFFFFF"; $n.Margin = "48,-3,12,4"
@@ -581,12 +581,12 @@ function Build-Menu {
     $MenuItems.Children.Clear()
     $s = $script:last
     $server = "unreachable"; if ($s) { $server = $s.server }
-    $label = @{ up = "Running"; unhealthy = "Crashed - restart it"; stopped = "Stopped"; down = "Starting"; starting = "Starting"; unreachable = "MLX unreachable" }[$server]
-    New-MenuHeader "MLX server  -  $label"
+    $label = @{ up = "Running"; unhealthy = "Crashed - restart it"; stopped = "Stopped"; down = "Starting"; starting = "Starting"; unreachable = "$($script:engine) unreachable" }[$server]
+    New-MenuHeader "$($script:engine) server  -  $label"
     $online = ($s -ne $null)
-    New-MenuRow ([char]0xE72C) "Restart MLX" "restart" "#E6FFFFFF" $online | Out-Null
-    if ($server -eq "stopped") { New-MenuRow ([char]0xE768) "Start MLX" "start" "#7CFFA4" $online | Out-Null }
-    else { New-MenuRow ([char]0xE71A) "Stop MLX" "stop" "#FF8A8E" $online | Out-Null }
+    New-MenuRow ([char]0xE72C) "Restart $($script:engine)" "restart" "#E6FFFFFF" $online | Out-Null
+    if ($server -eq "stopped") { New-MenuRow ([char]0xE768) "Start $($script:engine)" "start" "#7CFFA4" $online | Out-Null }
+    else { New-MenuRow ([char]0xE71A) "Stop $($script:engine)" "stop" "#FF8A8E" $online | Out-Null }
     New-MenuSep
     New-MenuHeader "Show in pill"
     $ids = @()
@@ -735,6 +735,7 @@ $Tab.Add_MouseLeave({ Animate-Color $TabGlyph.Foreground ([System.Windows.Media.
 
 # ---------- render ----------
 $script:last = $null
+$script:engine = "MLX"
 $script:lastError = $null
 function Render {
     $s = $script:last
@@ -748,7 +749,7 @@ function Render {
         $script:order = $order
         $Chips.Children.Clear(); $script:chipMap = @{}
         if ($s -eq $null) {
-            $c = New-Chip @{ id = "<offline>"; name = "MLX unreachable"; state = "unknown"; size_gb = 0; fits = $true }
+            $c = New-Chip @{ id = "<offline>"; name = "$($script:engine) unreachable"; state = "unknown"; size_gb = 0; fits = $true }
             $script:chipMap["<offline>"] = $c; $Chips.Children.Add($c.root) | Out-Null
         } elseif ($models.Count -eq 0) {
             $c = New-Chip @{ id = "<empty>"; name = "No models shown"; state = "unknown"; size_gb = 0; fits = $true }
@@ -785,10 +786,10 @@ function Render {
         if ($script:pillMode -ne "read") { $script:pillMode = "read"; Pill-Read }   # [ACTIVITY]
     } elseif ($script:pillMode -ne "calm") { $script:pillMode = "calm"; Pill-Calm }
     switch ($s.server) {
-        "up"        { $BrandText.Foreground = B "#73FFFFFF"; $BrandBadge.Visibility = "Collapsed"; $Brand.ToolTip = "MLX server running" }
-        "stopped"   { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "OFF"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "MLX server stopped" }
-        "unhealthy" { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "CRASHED"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "MLX crashed: $($s.error)`nRestart it from the power menu" }
-        default     { $BrandText.Foreground = B "#FFC94D"; $BrandBadge.Text = "..."; $BrandBadge.Foreground = B "#FFC94D"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "MLX server starting" }
+        "up"        { $BrandText.Foreground = B "#73FFFFFF"; $BrandBadge.Visibility = "Collapsed"; $Brand.ToolTip = "$($script:engine) server running" }
+        "stopped"   { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "OFF"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "$($script:engine) server stopped" }
+        "unhealthy" { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "CRASHED"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "$($script:engine) crashed: $($s.error)`nRestart it from the power menu" }
+        default     { $BrandText.Foreground = B "#FFC94D"; $BrandBadge.Text = "..."; $BrandBadge.Foreground = B "#FFC94D"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "$($script:engine) server starting" }
     }
     # announce the end of an action the helper finished (load done, restart done, ...)
     $a = $s.action
@@ -811,7 +812,7 @@ function Send-Action($kind, $model) {
     $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $url)
     $req.Headers.Add("X-ModelState", "1")
     $script:actTask = $http.SendAsync($req)
-    $verb = @{ load = "Loading"; offload = "Offloading"; restart = "Restarting MLX"; stop = "Stopping MLX"; start = "Starting MLX" }[$kind]
+    $verb = @{ load = "Loading"; offload = "Offloading"; restart = "Restarting $($script:engine)"; stop = "Stopping $($script:engine)"; start = "Starting $($script:engine)" }[$kind]
     if ($model) { Show-Toast "$verb $($model.Split('/')[-1])..." "warn" } else { Show-Toast "$verb..." "warn" }
     $script:nextPoll = [DateTime]::Now
 }
@@ -823,6 +824,9 @@ $timer.Add_Tick({
         $ok = $false
         if ($script:pollTask.Status -eq "RanToCompletion") {
             try { $script:last = $script:pollTask.Result | ConvertFrom-Json; $script:fails = 0; $ok = $true } catch {}
+            if ($ok -and $script:last.engine -and [string]$script:last.engine -ne $script:engine) {
+                $script:engine = [string]$script:last.engine; $BrandText.Text = $script:engine
+            }
         }
         if (-not $ok) { $script:fails++; if ($script:fails -ge 3) { $script:last = $null } }
         $script:pollTask = $null
@@ -839,7 +843,7 @@ $timer.Add_Tick({
             try { $body = $resp.Content.ReadAsStringAsync().Result | ConvertFrom-Json } catch {}
             if ($body -and -not $body.ok) { Show-Toast $body.message "err" }
             elseif ($body) { Show-Toast "$($body.message)..." "warn" }
-        } else { Show-Toast "Couldn't reach the MLX server" "err" }
+        } else { Show-Toast "Couldn't reach the $($script:engine) server" "err" }
         $script:actTask = $null
     }
     if ($script:armed -and [DateTime]::Now -ge $script:armedUntil) { Disarm; if (-not $Menu.IsOpen) { Hide-Toast } else { Build-Menu } }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+- **llama.cpp support.** The helper reads `llama-server` directly (`HMMS_BACKEND=llamacpp`). In router mode (`--models-dir`) every `.gguf` shows in the pill and can be loaded or offloaded, with several live at once. Single-model mode (`-m`) is also supported. Reading and writing come from `/slots`.
+- **Windows server installer** (`server/install.ps1`) for llama.cpp. It can install llama.cpp and Python with winget, reuses a running `llama-server`'s settings, runs the server hidden and restarts it if it stops, starts at login and offers a Windows Firewall rule (LAN and Tailscale only).
+- `server/install.sh` asks MLX or llama.cpp (or `--mlx` / `--llamacpp`), supports llama.cpp on macOS (including Intel) and Linux, and reuses its own earlier settings when run again.
+- Helper: `HMMS_MANAGER=none` to only watch a server you run yourself. The supervisor stops the server when the helper stops, cleans up after a crash, backs off when the server keeps dying, and works on Windows. The helper waits for its address at boot.
+- The widgets show the engine the server reports (MLX or llama.cpp) instead of always "MLX".
+
 ## 1.1.0
 - The server part runs anywhere MLX runs: macOS on Apple Silicon (launch agents), Linux with NVIDIA/CUDA or CPU (systemd user services), and Linux without systemd, e.g. WSL or containers (the helper supervises MLX itself and starts at boot from crontab).
 - Model-memory detection per machine (unified / GPU / RAM) through `mx.device_info()`, with an `HMMS_MEMORY_GB` override.
