@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.14
+
+- **No green flash when a model finishes loading.** The light simply turns solid green.
+
 ## 1.11.13
 
 - **No light sweeping across the pill while revving.** The filling light and the % already show it.

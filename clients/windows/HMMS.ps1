@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.13"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.14"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -470,7 +470,7 @@ function Set-ChipState($chip, $m, $serverUp) {
     }
     if ($prev -eq $state) { return }
     $chip.state = $state
-    if ($state -eq "live" -and $prev -ne $null -and $prev -ne "live" -and $prev -ne "unknown") { Lock-In $chip }
+    # (no green flash when a model finishes loading: the light just turns solid green)
     $p = $PALETTE[$state]
     $cp = [System.Windows.Media.GradientStop]::ColorProperty
     Animate-Color $chip.stops[0] $cp $p.hi 450
