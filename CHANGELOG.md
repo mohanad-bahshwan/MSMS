@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.0
+
+- **One click updates the server too.** "Update available" now also shows when the helper on the model machine is older than GitHub, and clicking it updates the helper first (it fetches its own new files, checks them, swaps them in and restarts itself; the model server restarts only if its wrapper changed), then the widget. No more `install.sh --update` by hand. Helpers older than 1.11.0 need that one last time.
+- **CONTEXT always shows inside the bar.** The word is never hidden or cut: in a narrow piece it shrinks to fit.
+
 ## 1.10.3
 
 - **SYSTEM is written in dark grey** inside its grey piece of the memory bar.

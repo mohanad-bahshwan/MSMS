@@ -34,6 +34,8 @@ import json, os, re, signal, subprocess, sys, threading, time, urllib.parse, url
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+HELPER_VERSION = "1.11.0"   # the widget's "Update available" also updates the helper when GitHub has a newer VERSION
+REPO_RAW = os.environ.get("HMMS_REPO_RAW", "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main")
 HOST = os.environ.get("HMMS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("HMMS_PORT", "8090"))
 MLX = (os.environ.get("HMMS_SERVER_URL") or os.environ.get("HMMS_MLX_URL") or f"http://{HOST}:8080").rstrip("/")
@@ -1274,7 +1276,66 @@ def with_services(st):
     MEM_HINT["sizes"] = {m["id"]: int((m.get("size_gb") or 0) * GB) for m in st.get("models") or []}
     LC_ROUTER_HINT[0] = bool(st.get("router"))
     st["memory"] = MEMSNAP
+    st["helper_version"] = HELPER_VERSION
     return st
+
+UPDATING = threading.Lock()
+
+def self_update():
+    """The widget's Update button: fetch this helper (and the MLX wrapper, if this machine uses it) from GitHub,
+    swap them in only if they are complete, valid Python, restart the model server only if its wrapper changed,
+    then restart the helper on the new code. Returns (http code, ok, message)."""
+    if not UPDATING.acquire(blocking=False):
+        return 409, False, "An update is already running"
+    try:
+        files = {"status_server.py": os.path.abspath(__file__)}
+        wrapper = os.path.join(HERE, "mlx_server_wrapped.py")
+        if os.path.exists(wrapper):
+            files["mlx_server_wrapped.py"] = wrapper
+        new = {}
+        for name, path in files.items():
+            q = "" if REPO_RAW.startswith("file:") else f"?t={int(time.time())}"   # file: lets you test from a clone
+            with urllib.request.urlopen(f"{REPO_RAW}/server/{name}{q}", timeout=30) as r:
+                code = r.read()
+            compile(code, path, "exec")
+            if name == "status_server.py" and b'HELPER_VERSION = "' not in code:
+                raise ValueError("the downloaded helper looks incomplete")
+            new[name] = code
+        wrapper_changed = False
+        for name, code in new.items():
+            path = files[name]
+            try:
+                same = open(path, "rb").read() == code
+            except OSError:
+                same = False
+            if same:
+                continue
+            if name == "mlx_server_wrapped.py":
+                wrapper_changed = True
+            with open(path + ".new", "wb") as f:
+                f.write(code)
+            os.replace(path + ".new", path)
+        v = re.search(rb'HELPER_VERSION = "([^"]+)"', new["status_server.py"]).group(1).decode()
+    except Exception as e:
+        UPDATING.release()
+        return 502, False, f"Server update failed: {e}"
+    def restart():
+        time.sleep(1)                              # let the reply reach the widget first
+        if isinstance(MANAGER, Supervisor):
+            if wrapper_changed:                     # the new helper starts the model server again on the new wrapper
+                MANAGER.want = False
+                MANAGER._kill()
+        elif wrapper_changed and MANAGER is not None and getattr(MANAGER, "controls", True):
+            try:
+                MANAGER.restart()                   # launchd / systemd: pick up the new wrapper
+            except Exception:
+                pass
+        if WINDOWS:
+            subprocess.Popen([sys.executable] + sys.argv, cwd=HERE, creationflags=NOWINDOW | 0x00000008)
+            os._exit(0)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    threading.Thread(target=restart, daemon=True).start()
+    return 200, True, f"Server updated to v{v}, restarting"
 
 
 class H(BaseHTTPRequestHandler):
@@ -1302,7 +1363,9 @@ class H(BaseHTTPRequestHandler):
         kind = url.path[len("/action/"):]
         q = urllib.parse.parse_qs(url.query)
         model = q.get("model", [None])[0]
-        if kind == "svc":
+        if kind == "update":
+            code, ok, msg = self_update()
+        elif kind == "svc":
             try:
                 i = int(q.get("i", ["-1"])[0])
             except ValueError:
