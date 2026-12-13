@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.11
+
+- **The light is a fill gauge while revving.** Loading a model or reading the prompt, the model's light is an empty circle filling with blue from the bottom (0%) to the top (100%); when it's done it turns solid green.
+
 ## 1.11.10
 
 - **Status line readable, right below the name.** "Reading 64%" / "31 t/s" sit on their own line just under the model (or server) name, at a readable size, inside the pill's fixed height and never wider than the name.
