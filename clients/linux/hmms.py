@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.13"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.14"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
 # limit) and fetch files by that commit (can't be stale)
@@ -191,8 +191,7 @@ class Chip:
         if prev != st:
             self.state = st
             if st == "live" and prev not in (None, "live", "unknown"):
-                self.lock_t = now
-                app.lock_t = now
+                pass        # (no green flash when a model finishes loading: the light just turns solid green)
 
     def set_activity(self, a, app):   # [ACTIVITY]
         phase = a.get("phase", "idle") if (a and self.state == "live") else "idle"
