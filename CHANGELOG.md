@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.15
+
+- **Windows: shove the widget into a side of the screen to tuck it away.** Drag it against the left or right edge and it slides into a small tab on that side (like window snapping); click the tab and it comes back where it was. The › button tucks it into the nearer side.
+
 ## 1.11.14
 
 - **No green flash when a model finishes loading.** The light simply turns solid green.

@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.14"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.15"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
 # limit) and fetch files by that commit (can't be stale)

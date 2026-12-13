@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.14"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.15"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -42,6 +42,7 @@ if (Test-Path $cfgPath) {
         if ($j.hidden) { $script:cfg.hidden = @($j.hidden) }
         $script:cfg.left = $j.left; $script:cfg.top = $j.top
         if ($j.collapsed) { $script:cfg.collapsed = $true }
+        if ($j.side -eq "left") { $script:cfg.side = "left" }
         if ($j.server) { $script:cfg.server = $j.server }
         if ($j.follow_hermes) { $script:cfg.follow_hermes = $true }
         if ($j.hermes_gateway) { $script:cfg.hermes_gateway = $true }
@@ -84,6 +85,7 @@ if ($Slot -gt 0) {      # this pill's own position, hidden models and arrow stat
             if ($sj.hidden) { $script:cfg.hidden = @($sj.hidden) }
             $script:cfg.left = $sj.left; $script:cfg.top = $sj.top
             if ($sj.collapsed) { $script:cfg.collapsed = $true }
+            if ($sj.side -eq "left") { $script:cfg.side = "left" }
             if ($sj.PSObject.Properties.Name -contains "expanded") { $script:cfg.expanded = $sj.expanded }
             if ($sj.PSObject.Properties.Name -contains "memory") { $script:cfg.memory = [bool]$sj.memory }
         } catch {}
@@ -92,7 +94,7 @@ if ($Slot -gt 0) {      # this pill's own position, hidden models and arrow stat
 $script:yoff = 54 * $Slot
 function Save-Config {
     if ($Slot -gt 0) {
-        @{ hidden = $script:cfg.hidden; left = $script:cfg.left; top = $script:cfg.top; collapsed = $script:cfg.collapsed; expanded = $script:cfg.expanded; memory = $script:cfg.memory } |
+        @{ hidden = $script:cfg.hidden; left = $script:cfg.left; top = $script:cfg.top; collapsed = $script:cfg.collapsed; side = $script:cfg.side; expanded = $script:cfg.expanded; memory = $script:cfg.memory } |
             ConvertTo-Json | Set-Content -Path $slotPath -Encoding UTF8
     } else { $script:cfg | ConvertTo-Json -Depth 4 | Set-Content -Path $cfgPath -Encoding UTF8 }
 }
@@ -1532,7 +1534,7 @@ $ModelMenu.Child.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true })
 function Place-Window {
     $wa = [System.Windows.SystemParameters]::WorkArea
     if ($script:cfg.collapsed) {
-        $Pill.Visibility = "Collapsed"; $Tab.Visibility = "Visible"; $win.UpdateLayout()
+        $Pill.Visibility = "Collapsed"; Set-TabSide; $Tab.Visibility = "Visible"; $win.UpdateLayout()
         $win.Top = $wa.Top - 6 + $script:yoff
         if ($script:cfg.top -ne $null) { $win.Top = $script:cfg.top }
         $win.Left = Dock-Left
@@ -1549,7 +1551,20 @@ $win.Add_MouseLeftButtonDown({
     $ph = $script:pressHead; $script:pressHead = $null
     try { $win.DragMove() } catch {}
     if ([Math]::Abs($win.Left - $l0) + [Math]::Abs($win.Top - $t0) -gt 2) {
-        $script:cfg.left = $win.Left; $script:cfg.top = $win.Top; Save-Config
+        # shoved against the left or right edge of the screen: tuck away into a tab on that side (like window snapping).
+        # The pill comes back where it was before the shove.
+        $wa = [System.Windows.SystemParameters]::WorkArea
+        $cx = [System.Windows.Forms.Cursor]::Position.X
+        $k = 1.0; try { $k = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11 } catch {}
+        $cx = $cx / $k
+        $side = $null
+        if ($win.Left + 18 -le $wa.Left + 6 -or $cx -le $wa.Left + 3) { $side = "left" }
+        elseif ($win.Left + $win.ActualWidth - 18 -ge $wa.Right - 6 -or $cx -ge $wa.Right - 4) { $side = "right" }
+        if ($side) {
+            $script:cfg.left = [Math]::Max($wa.Left - 18 + 40, [Math]::Min($l0, $wa.Right - $win.ActualWidth + 18 - 40))
+            $script:cfg.top = $win.Top; $script:cfg.side = $side
+            Collapse-Widget
+        } else { $script:cfg.left = $win.Left; $script:cfg.top = $win.Top; Save-Config }
     } elseif ($ph) { Toggle-Group $ph }     # a click (not a drag) on a server's name opens / folds it
 })
 # keep the pill centred while its width changes, unless the user moved it
@@ -1597,7 +1612,32 @@ function Slide-Left($to, $ms, $after) {
     })
     $win.BeginAnimation([System.Windows.Window]::LeftProperty, $a)
 }
-function Dock-Left { $wa = [System.Windows.SystemParameters]::WorkArea; return $wa.Right - $win.ActualWidth + 18 }
+function Side { if ($script:cfg.side -eq "left") { return "left" } return "right" }
+function Dock-Left {
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    if ((Side) -eq "left") { return $wa.Left - 18 }
+    return $wa.Right - $win.ActualWidth + 18
+}
+function Off-Left {
+    # just past the edge on the widget's side
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    if ((Side) -eq "left") { return $wa.Left - $win.ActualWidth - 10 }
+    return $wa.Right + 10
+}
+function Set-TabSide {
+    # the tab hugs the edge it's on, its arrow pointing into the screen
+    if ((Side) -eq "left") {
+        $Tab.HorizontalAlignment = "Left"; $Tab.CornerRadius = [System.Windows.CornerRadius]::new(0, 14, 14, 0)
+        $Tab.BorderThickness = [System.Windows.Thickness]::new(0, 1, 1, 1)
+        $TabGlyph.Text = [string][char]0xE76C; $TabGlyph.Margin = [System.Windows.Thickness]::new(0, 0, 2, 0)
+        try { $Tab.Effect.Direction = 340 } catch {}
+    } else {
+        $Tab.HorizontalAlignment = "Right"; $Tab.CornerRadius = [System.Windows.CornerRadius]::new(14, 0, 0, 14)
+        $Tab.BorderThickness = [System.Windows.Thickness]::new(1, 1, 0, 1)
+        $TabGlyph.Text = [string][char]0xE76B; $TabGlyph.Margin = [System.Windows.Thickness]::new(2, 0, 0, 0)
+        try { $Tab.Effect.Direction = 200 } catch {}
+    }
+}
 function Home-Left {
     $wa = [System.Windows.SystemParameters]::WorkArea
     if ($script:cfg.left -ne $null) { return $script:cfg.left }
@@ -1607,39 +1647,41 @@ function Collapse-Widget {
     if ($script:sliding) { return }
     $Menu.IsOpen = $false; $ModelMenu.IsOpen = $false
     $script:cfg.collapsed = $true; Save-Config
-    $wa = [System.Windows.SystemParameters]::WorkArea
     Animate-Double $Pill ([System.Windows.UIElement]::OpacityProperty) 0 260
-    Slide-Left ($wa.Right + 10) 320 {
-        $Pill.Visibility = "Collapsed"; $Tab.Visibility = "Visible"; $Tab.Opacity = 1
+    Slide-Left (Off-Left) 320 {
+        $Pill.Visibility = "Collapsed"; Set-TabSide; $Tab.Visibility = "Visible"; $Tab.Opacity = 1
         $win.UpdateLayout()
-        $wa2 = [System.Windows.SystemParameters]::WorkArea
-        $win.Left = $wa2.Right + 10
+        $win.Left = Off-Left
         Slide-Left (Dock-Left) 260 $null
     }
 }
 function Expand-Widget {
     if ($script:sliding) { return }
     $script:cfg.collapsed = $false; Save-Config
-    $wa = [System.Windows.SystemParameters]::WorkArea
-    Slide-Left ($wa.Right + 10) 200 {
+    Slide-Left (Off-Left) 200 {
         $Tab.Visibility = "Collapsed"; $Pill.Visibility = "Visible"
         $Pill.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null); $Pill.Opacity = 0
         $win.UpdateLayout()
-        $wa2 = [System.Windows.SystemParameters]::WorkArea
-        $win.Left = $wa2.Right + 10
+        $win.Left = Off-Left
         Animate-Double $Pill ([System.Windows.UIElement]::OpacityProperty) 1 380
         Slide-Left (Home-Left) 380 $null
     }
 }
 Set-Hover $CollapseBtn "#00FFFFFF" "#1FFFFFFF"
 $CollapseBtn.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
-$CollapseBtn.Add_MouseLeftButtonUp({ param($s, $e) Collapse-Widget; $e.Handled = $true })
+$CollapseBtn.Add_MouseLeftButtonUp({
+    param($s, $e)
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    if ($win.Left + $win.ActualWidth / 2 -lt $wa.Left + $wa.Width / 2) { $script:cfg.side = "left" } else { $script:cfg.side = "right" }
+    Collapse-Widget; $e.Handled = $true
+})
 $Tab.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
 $Tab.Add_MouseLeftButtonUp({ param($s, $e) Expand-Widget; $e.Handled = $true })
 $TabGlyph.Foreground = B "#CCFFFFFF"
 $TabGlyph.RenderTransform = New-Object System.Windows.Media.TranslateTransform
 $Tab.Add_MouseEnter({ Animate-Color $TabGlyph.Foreground ([System.Windows.Media.SolidColorBrush]::ColorProperty) "#FFFFFFFF" 120
-                      Animate-Double $TabGlyph.RenderTransform ([System.Windows.Media.TranslateTransform]::XProperty) -3 160 })
+                      $nx = -3; if ((Side) -eq "left") { $nx = 3 }
+                      Animate-Double $TabGlyph.RenderTransform ([System.Windows.Media.TranslateTransform]::XProperty) $nx 160 })
 $Tab.Add_MouseLeave({ Animate-Color $TabGlyph.Foreground ([System.Windows.Media.SolidColorBrush]::ColorProperty) "#CCFFFFFF" 200
                       Animate-Double $TabGlyph.RenderTransform ([System.Windows.Media.TranslateTransform]::XProperty) 0 200 })
 
