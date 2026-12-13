@@ -167,6 +167,56 @@ if [ -n "$SRC" ]; then
   if [ -n "$PARSED" ]; then eval "set -- $PARSED"; P_ENG="$1"; EXE="$2"; MODEL="$3"; MDIR="$4"; HOST="$5"; PORT="$6"; MMAX="$7"; EXTRA="$8"; fi
   [ -n "$EXISTING" ] && say "  Found your model server service: $(basename "$EXISTING")"
 fi
+# a llama-server already running (started by hand or by a script)? reuse its settings
+if [ -z "$P_ENG" ]; then
+  RUNNING=$(ps -ww -eo pid=,ppid=,args= 2>/dev/null | "$PYTHON_ANY" -c '
+import sys, shlex, json, os
+rows = []
+for line in sys.stdin:
+    p = line.split(None, 2)
+    if len(p) < 3:
+        continue
+    try:
+        a = shlex.split(p[2])
+    except ValueError:
+        a = p[2].split()
+    if a and a[0].rsplit("/", 1)[-1].startswith("llama-server"):
+        try:
+            a[0] = os.readlink("/proc/%s/exe" % p[0])
+        except OSError:
+            pass
+        rows.append((p[0], p[1], a))
+pids = {r[0] for r in rows}
+top = [r for r in rows if r[1] not in pids]   # not a router child
+if top:
+    print(json.dumps(top[0][2]))' 2>/dev/null || true)
+  if [ -n "$RUNNING" ]; then
+    PARSED=$(printf '%s' "$RUNNING" | "$PYTHON_ANY" -c "$PARSE_ARGS" 2>/dev/null || true)
+    if [ -n "$PARSED" ]; then
+      eval "set -- $PARSED"; P_ENG="$1"; EXE="$2"; MODEL="$3"; MDIR="$4"; HOST="$5"; PORT="$6"; MMAX="$7"; EXTRA="$8"
+      say "  Found a running llama-server. Reusing its settings."
+    fi
+  fi
+fi
+
+# ======================= wrong computer? =======================
+if [ -z "$ENGINE" ] && [ -z "$P_ENG" ] && ! command -v mlx_lm.server >/dev/null 2>&1 \
+   && ! find_llama >/dev/null && ! "$PYTHON_ANY" -c "import mlx_lm" 2>/dev/null; then
+  say "  \033[33mNo model server (llama.cpp or MLX) was found on this computer.\033[0m"
+  say "  This installer is for the computer that RUNS your models."
+  say ""
+  say "  If your models run on ANOTHER computer:"
+  say "    1. On THAT computer, run the server installer:"
+  say "         Windows (PowerShell):  irm $RAW/server/install.ps1 | iex"
+  say "         Mac or Linux:          curl -fsSL $RAW/server/install.sh | bash"
+  say "    2. On THIS computer (where you chat with Hermes), install only the widget."
+  say ""
+  if [ "$OS" = Linux ] && yesno "  Install the widget on this computer now?" y; then
+    curl -fsSL "$RAW/clients/linux/install.sh" | bash
+    exit 0
+  fi
+  yesno "  Set up a model server on THIS computer anyway?" n || exit 0
+fi
 
 # ======================= which model server =======================
 if [ -z "$ENGINE" ] && [ -n "$P_ENG" ]; then ENGINE="$P_ENG"; fi
@@ -240,6 +290,16 @@ if [ "$ENGINE" = llamacpp ]; then
   HPY="$PYTHON_ANY"
   say "  llama-server: $LLAMA"
   say ""
+  KEEP=n
+  if [ -n "$MDIR" ] && [ -d "$MDIR" ]; then
+    say "  Your setup now: router mode, models in $MDIR (up to ${MMAX:-1} loaded at once)."
+    if yesno "  Keep it that way?" y; then KEEP=y; LMODE=router; MMAX="${MMAX:-1}"; fi
+  elif [ -n "$MODEL" ] && [ -f "$MODEL" ]; then
+    say "  Your setup now: one model, $MODEL"
+    if yesno "  Keep it that way?" y; then KEEP=y; LMODE=single; MDIR=$(dirname "$MODEL"); MMAX=1; fi
+  fi
+fi
+if [ "$ENGINE" = llamacpp ] && [ "$KEEP" = n ]; then
   say "  How should llama-server run?"
   say "    1) Router mode (recommended): every .gguf in a folder shows in the pill; load and offload any of them."
   say "    2) One model file, like 'llama-server -m model.gguf'. The pill shows it live or dead."

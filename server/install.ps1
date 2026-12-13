@@ -115,7 +115,7 @@ $running = @(Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" -Er
 $runPids = $running | ForEach-Object { $_.ProcessId }
 $top = $running | Where-Object { $runPids -notcontains $_.ParentProcessId } | Select-Object -First 1   # not a router's child
 
-$exe = $null; $model = $null; $modelsDir = $null; $listen = $null; $port = $null; $extra = @()
+$exe = $null; $model = $null; $modelsDir = $null; $listen = $null; $port = $null; $extra = @(); $runMax = $null
 if ($prev) {
     $exe = $prev.llama; $model = $prev.model; $modelsDir = $prev.models_dir; $listen = $prev.listen; $port = $prev.port
     if ($prev.extra) { $extra = @($prev.extra) }
@@ -131,7 +131,7 @@ if ($prev) {
             '^--models-dir$'      { $modelsDir = $v; $i += 2; continue }
             '^--host$'            { $listen = $v; $i += 2; continue }
             '^--port$'            { $port = $v; $i += 2; continue }
-            '^--models-max$'      { $i += 2; continue }
+            '^--models-max$'      { $runMax = $v; $i += 2; continue }
             default               { $extra += $a; $i += 1 }
         }
     }
@@ -170,10 +170,20 @@ Say "  Python: $python"
 
 # ======================= how to run it =======================
 Say ""
+$keep = $false
+$maxNow = "1"; if ($prev -and $prev.models_max) { $maxNow = [string]$prev.models_max } elseif ($runMax) { $maxNow = [string]$runMax }
+if ($modelsDir -and (Test-Path $modelsDir) -and -not ($prev -and $prev.mode -eq "single")) {
+    Say "  Your setup now: router mode, models in $modelsDir (up to $maxNow loaded at once)."
+    if (YesNo "  Keep it that way?" $true) { $keep = $true; $mode = "router"; $modelsMax = $maxNow }
+} elseif ($model -and (Test-Path $model)) {
+    Say "  Your setup now: one model, $model"
+    if (YesNo "  Keep it that way?" $true) { $keep = $true; $mode = "single"; $modelsDir = Split-Path $model; $modelsMax = "1" }
+}
+if (-not $keep) {
 Say "  How should llama-server run?"
 Say "    1) Router mode (recommended): every .gguf in a folder shows in the pill; load and offload any of them."
 Say "    2) One model file, like 'llama-server -m model.gguf'. The pill shows it live or dead."
-$modeDef = "1"; if ($prev -and $prev.mode -eq "single") { $modeDef = "2" }
+$modeDef = "1"; if (($prev -and $prev.mode -eq "single") -or ($model -and -not $modelsDir)) { $modeDef = "2" }
 $mode = "router"; if ((Ask "  Choose 1 or 2" $modeDef) -eq "2") { $mode = "single" }
 
 if ($mode -eq "router") {
@@ -189,8 +199,7 @@ if ($mode -eq "router") {
         Say "  No .gguf files in $modelsDir" Red
         if (-not (YesNo "  Pick another folder?" $true)) { break }
     }
-    $maxDef = "1"; if ($prev -and $prev.models_max) { $maxDef = [string]$prev.models_max }
-    $modelsMax = Ask "  How many models may be loaded at once? (1 = loading one unloads the other)" $maxDef
+    $modelsMax = Ask "  How many models may be loaded at once? (1 = loading one unloads the other)" $maxNow
 } else {
     while ($true) {
         $model = Ask "  Model file (.gguf)" $model
@@ -199,6 +208,7 @@ if ($mode -eq "router") {
     }
     $modelsDir = Split-Path $model
     $modelsMax = "1"
+}
 }
 
 $managed = $true

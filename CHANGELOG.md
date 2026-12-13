@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- **Wrong-computer guard.** Running the server installer on a computer with no model server (for example the Linux box that only runs Hermes) now says so, shows which line to run on which computer, and offers to install the widget instead.
+- **Keeps your setup.** If llama-server is already running (or was installed before), the installers show its current setup (router folder or model file) and ask "Keep it that way?" instead of making you choose a mode again. The Mac/Linux installer now also finds a llama-server started by hand.
+
 ## 1.2.0
 - **llama.cpp support.** The helper reads `llama-server` directly (`HMMS_BACKEND=llamacpp`). In router mode (`--models-dir`) every `.gguf` shows in the pill and can be loaded or offloaded, with several live at once. Single-model mode (`-m`) is also supported. Reading and writing come from `/slots`.
 - **Windows server installer** (`server/install.ps1`) for llama.cpp. It can install llama.cpp and Python with winget, reuses a running `llama-server`'s settings, runs the server hidden and restarts it if it stops, starts at login and offers a Windows Firewall rule (LAN and Tailscale only).

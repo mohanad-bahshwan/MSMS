@@ -30,7 +30,9 @@ The server and the widget can be on the same machine or on different ones.
 2. **A private network between your PC and that machine**, e.g. [Tailscale](https://tailscale.com) or the same home network. If they're the same machine, there's nothing to set up.
 3. *(Optional)* **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** on your PC. With it, the pill appears only while Hermes runs; without it, the pill is always shown.
 
-**Step 1: on the machine running your models**, once:
+> **Models on one computer, Hermes on another?** (e.g. llama.cpp on a Windows PC, Hermes on a Linux box) Run **Step 1 on the computer with the models** and **Step 2 on the computer with Hermes**. Don't run Step 1 on the Hermes computer: it has no models to show.
+
+**Step 1: on the machine running your models**, once. If your model server is already running, the installer picks up its settings: press Enter to keep them.
 
 Mac or Linux (Terminal), for MLX or llama.cpp:
 
