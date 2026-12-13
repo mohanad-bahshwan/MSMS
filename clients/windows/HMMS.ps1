@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.5"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.6"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -371,13 +371,13 @@ function New-Chip($m) {
     # [ACTIVITY] small label after the name ("Reading 76%", "41 t/s") + a light sweep across the chip
     $act = New-Object System.Windows.Controls.TextBlock
     $act.FontFamily = $FONT; $act.FontSize = 10.5; $act.FontWeight = "SemiBold"; $act.Margin = "7,1,0,0"
-    $act.VerticalAlignment = "Center"; $act.Foreground = B "#FF6FF5C8"; $act.Visibility = "Collapsed"
+    $act.VerticalAlignment = "Center"; $act.Foreground = B "#FF7FC4FF"; $act.Visibility = "Collapsed"
     $sp.Children.Add($act) | Out-Null
     $sweepBrush = New-Object System.Windows.Media.LinearGradientBrush
     $sweepBrush.StartPoint = "0,0.5"; $sweepBrush.EndPoint = "1,0.5"
-    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#006FF5C8"), 0.30))
-    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#386FF5C8"), 0.50))
-    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#006FF5C8"), 0.70))
+    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#003FA0FF"), 0.30))
+    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#403FA0FF"), 0.50))
+    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#003FA0FF"), 0.70))
     $sweepMove = New-Object System.Windows.Media.TranslateTransform -1, 0
     $sweepBrush.RelativeTransform = $sweepMove
     $sweep = New-Object System.Windows.Shapes.Rectangle
@@ -544,13 +544,13 @@ function Set-Activity($chip, $a) {
     $fxOp = [System.Windows.UIElement]::OpacityProperty
     if ($phase -eq "reading") {
         if ($a.progress -ne $null) { $chip.act.Text = "$word $([int]([double]$a.progress * 100))%" } else { $chip.act.Text = "$word..." }
-        $chip.act.Foreground = B "#FF6FF5C8"; $chip.act.Visibility = "Visible"
+        $chip.act.Foreground = B "#FF7FC4FF"; $chip.act.Visibility = "Visible"   # revving = blue
         if ($chip.actPhase -ne "reading") {
             $sw = [System.Windows.Media.Animation.DoubleAnimation]::new(-1, 1, (Dur 1100))
             $sw.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
             $chip.sweepMove.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $sw)
             Animate-Double $chip.sweep $op 1 250
-            Set-BarColor $chip "#6FF5C8"
+            Set-BarColor $chip "#3FA0FF"
             Animate-Double $chip.bar $op 1 200
             $chip.fx.BeginAnimation($fxOp, $null)
         }
@@ -578,11 +578,11 @@ function Set-Activity($chip, $a) {
 }
 function Pill-Read {
     $fx = $script:pillFx
-    Animate-Color $fx ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) "#3EF0B8" 300
+    Animate-Color $fx ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) "#3FA0FF" 300   # revving = blue
     Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::ShadowDepthProperty) 0 300
     Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty) 22 300
     $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, (Pulse 900 0.75 0.2))
-    Animate-Color $Pill.BorderBrush.GradientStops[0] ([System.Windows.Media.GradientStop]::ColorProperty) "#996FF5C8" 300
+    Animate-Color $Pill.BorderBrush.GradientStops[0] ([System.Windows.Media.GradientStop]::ColorProperty) "#993FA0FF" 300
 }
 # ---------- [/ACTIVITY] ----------
 
@@ -998,6 +998,7 @@ function Render-Groups($s) {
         $u.count.Text = $g.count; $u.count.Foreground = B $g.countCol
         if ($g.count) { $u.count.Visibility = "Visible" } else { $u.count.Visibility = "Collapsed" }
         $u.act.Text = $g.actText
+        if ($g.actText -match 't/s$') { $u.act.Foreground = B "#F29DFFB8" } else { $u.act.Foreground = B "#F27FC4FF" }   # revving % blue, writing green
         if ($g.actText) { $u.act.Visibility = "Visible" } else { $u.act.Visibility = "Collapsed" }
         $u.dots.Children.Clear()
         if ($g.kind -ne "sillytavern") {
