@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.10"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.11"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -1005,20 +1005,37 @@ class Widget:
         # glow halo (with a burst on lock-in)
         burst = keyframes([(0, 0), (.15, 1), (.7, 0)], now - c.lock_t) if c.lock_t and now - c.lock_t < 0.7 else 0
         gr = 7 + 9 * (1 + 0.9 * burst)
+        revving = c.state == "loading" or c.act == "reading"
         if c.glow_amt > 0.01:
+            gcol = BLUE if revving else c.glow      # revving glows blue, never green
             rg = cairo.RadialGradient(lx, ly, 2, lx, ly, gr)
             ga = min(1, c.glow_amt * (1 + burst)) * 0.75
-            rg.add_color_stop_rgba(0, c.glow[0], c.glow[1], c.glow[2], ga)
-            rg.add_color_stop_rgba(1, c.glow[0], c.glow[1], c.glow[2], 0)
+            rg.add_color_stop_rgba(0, gcol[0], gcol[1], gcol[2], ga)
+            rg.add_color_stop_rgba(1, gcol[0], gcol[1], gcol[2], 0)
             cr.set_source(rg); cr.arc(lx, ly, gr, 0, 2 * math.pi); cr.fill()
+        # fill gauge: loading / reading the prompt -> an empty circle filling with blue from the bottom (0%) to the top (100%)
+        fill = None
+        if c.state == "loading":
+            fill = float(c.model.get("progress") or 0)
+        elif c.act == "reading":
+            fill = max(0.06, float(c.act_prog or 0))
+        if fill is not None:
+            fill = max(0.0, min(1.0, fill))
+            cr.arc(lx, ly, 7, 0, 2 * math.pi); cr.set_source_rgba(0.08, 0.11, 0.16, 1); cr.fill()
+            cr.save(); cr.rectangle(lx - 7, ly + 7 - 14 * fill, 14, 14 * fill); cr.clip()
+            fg = cairo.LinearGradient(0, ly - 7, 0, ly + 7)
+            fg.add_color_stop_rgba(0, 0.55, 0.8, 1, 1); fg.add_color_stop_rgba(1, 0.12, 0.44, 0.88, 1)
+            cr.arc(lx, ly, 7, 0, 2 * math.pi); cr.set_source(fg); cr.fill(); cr.restore()
+            cr.arc(lx, ly, 6.6, 0, 2 * math.pi); cr.set_source_rgba(0.25, 0.63, 1, 0.8); cr.set_line_width(1); cr.stroke()
         # glass bulb
         rg = cairo.RadialGradient(lx - 1.7, ly - 2.5, 0, lx - 0.7, ly - 1.1, 8.7)
         a = c.led_alpha
         rg.add_color_stop_rgba(0, c.hi[0], c.hi[1], c.hi[2], a)
         rg.add_color_stop_rgba(0.5, c.mid[0], c.mid[1], c.mid[2], a)
         rg.add_color_stop_rgba(1, c.lo[0], c.lo[1], c.lo[2], a)
-        cr.set_source(rg); cr.arc(lx, ly, 7, 0, 2 * math.pi); cr.fill_preserve()
-        cr.set_source_rgba(0, 0, 0, 0.4 * a); cr.set_line_width(0.8); cr.stroke()
+        if fill is None:
+            cr.set_source(rg); cr.arc(lx, ly, 7, 0, 2 * math.pi); cr.fill_preserve()
+            cr.set_source_rgba(0, 0, 0, 0.4 * a); cr.set_line_width(0.8); cr.stroke()
         cr.save(); cr.translate(lx - 0.8, ly - 3.6); cr.scale(2.5, 1.5)
         cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore()
         cr.set_source_rgba(1, 1, 1, 0.65 * a); cr.fill()

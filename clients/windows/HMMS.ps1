@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.10"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.11"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -349,7 +349,18 @@ function New-Chip($m) {
     $shine = New-Object System.Windows.Shapes.Ellipse
     $shine.Width = 5; $shine.Height = 3; $shine.Margin = "0,2.5,3,0"; $shine.VerticalAlignment = "Top"; $shine.HorizontalAlignment = "Center"
     $shine.Fill = B "#A6FFFFFF"; $shine.IsHitTestVisible = $false
-    $g.Children.Add($glowLayer) | Out-Null; $g.Children.Add($core) | Out-Null; $g.Children.Add($shine) | Out-Null
+    # fill gauge: while loading / reading, the light is an empty circle that fills with blue from the bottom (0%)
+    # to the top (100%); when it's done it goes back to the solid green light
+    $fillWrap = New-Object System.Windows.Controls.Grid; $fillWrap.Visibility = "Collapsed"; $fillWrap.IsHitTestVisible = $false
+    $fillEmpty = New-Object System.Windows.Shapes.Ellipse; $fillEmpty.Fill = B "#FF141C2A"; $fillEmpty.Stroke = B "#CC3FA0FF"; $fillEmpty.StrokeThickness = 1
+    $fillBlue = New-Object System.Windows.Shapes.Ellipse
+    $fb = New-Object System.Windows.Media.LinearGradientBrush; $fb.StartPoint = "0,0"; $fb.EndPoint = "0,1"
+    $fb.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#FF8CCBFF"), 0)); $fb.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#FF1F6FE0"), 1))
+    $fillBlue.Fill = $fb
+    $fillClip = New-Object System.Windows.Media.RectangleGeometry; $fillClip.Rect = [System.Windows.Rect]::new(0, 14, 14, 0)
+    $fillBlue.Clip = $fillClip
+    $fillWrap.Children.Add($fillEmpty) | Out-Null; $fillWrap.Children.Add($fillBlue) | Out-Null
+    $g.Children.Add($glowLayer) | Out-Null; $g.Children.Add($core) | Out-Null; $g.Children.Add($fillWrap) | Out-Null; $g.Children.Add($shine) | Out-Null
 
     $name = New-Object System.Windows.Controls.TextBlock
     $name.Text = $m.name; if ($m.short) { $name.Text = $m.short }; $name.FontFamily = $FONT; $name.FontSize = 12.5; $name.Margin = "8,0,0,0"; $name.VerticalAlignment = "Center"
@@ -413,11 +424,19 @@ function New-Chip($m) {
 
     $root.Opacity = 0
     Animate-Double $root ([System.Windows.UIElement]::OpacityProperty) 1 300
-    return @{ root = $root; stops = @($s0, $s1, $s2); fx = $fx; haloStops = @($h0, $h1); haloScale = $haloScale; core = $core; name = $name; ghost = $ghost; lock = $lock;
+    return @{ root = $root; stops = @($s0, $s1, $s2); fx = $fx; haloStops = @($h0, $h1); haloScale = $haloScale; core = $core; fillWrap = $fillWrap; fillClip = $fillClip; name = $name; ghost = $ghost; lock = $lock;
               bar = $bar; barScale = $barScale; rev = -1; state = $null; model = $m;
               act = $act; sweep = $sweep; sweepMove = $sweepMove; actPhase = "idle" }
 }
 
+function Show-Fill($chip, $p) {
+    # the light as a gauge: blue from the bottom up to $p (0..1)
+    if (-not $chip.fillWrap) { return }
+    $p = [Math]::Max(0.0, [Math]::Min(1.0, [double]$p)); $h = 14 * $p
+    $chip.fillClip.Rect = [System.Windows.Rect]::new(0, 14 - $h, 14, $h)
+    $chip.fillWrap.Visibility = "Visible"
+}
+function Hide-Fill($chip) { if ($chip.fillWrap) { $chip.fillWrap.Visibility = "Collapsed" } }
 function Set-ChipState($chip, $m, $serverUp) {
     $chip.model = $m
     $state = $m.state
@@ -431,6 +450,7 @@ function Set-ChipState($chip, $m, $serverUp) {
         $prog = 0.0; if ($m.progress -ne $null) { $prog = [double]$m.progress }
         Animate-Double $chip.bar ([System.Windows.UIElement]::OpacityProperty) 1 200
         Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) ([Math]::Max(0.04, $prog)) 350
+        Show-Fill $chip $prog
         $bucket = [int][Math]::Min(4, [Math]::Floor($prog * 5))
         if ($bucket -ne $chip.rev -or $prev -ne "loading") {
             $chip.rev = $bucket
@@ -439,6 +459,7 @@ function Set-ChipState($chip, $m, $serverUp) {
         $script:revBucket = [Math]::Max($script:revBucket, $bucket)
         $script:anyLoading = $true
     } elseif ($prev -eq "loading") {
+        Hide-Fill $chip
         Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) 1 250
         Animate-Double $chip.bar ([System.Windows.UIElement]::OpacityProperty) 0 600
         $chip.rev = -1
@@ -569,8 +590,10 @@ function Set-Activity($chip, $a) {
         }
         $p = 0.06; if ($a.progress -ne $null) { $p = [Math]::Max(0.06, [double]$a.progress) }
         Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) $p 300
+        Show-Fill $chip $p     # revving: the light fills with blue, bottom to top
         $script:anyReading = $true
     } elseif ($phase -eq "writing") {
+        if ($chip.state -ne "loading") { Hide-Fill $chip }     # done reading: solid green
         $chip.act.Text = "$([Math]::Round([double]$a.tps)) t/s"
         $chip.act.Foreground = B "#FF9DFFB8"; $chip.act.Visibility = "Visible"
         if ($chip.actPhase -ne "writing") {
@@ -580,6 +603,7 @@ function Set-Activity($chip, $a) {
             $chip.fx.BeginAnimation($fxOp, (Pulse 260 0.6 0.25))
         }
     } elseif ($chip.actPhase -ne "idle") {
+        if ($chip.state -ne "loading") { Hide-Fill $chip }
         $chip.act.Visibility = "Collapsed"
         Animate-Double $chip.sweep $op 0 300
         $chip.sweepMove.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
