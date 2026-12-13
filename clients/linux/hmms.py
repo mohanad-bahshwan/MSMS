@@ -14,8 +14,18 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.11"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.12"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
+# raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
+# limit) and fetch files by that commit (can't be stale)
+REPO_REFS = "https://github.com/mohanad-bahshwan/MSMS.git/info/refs?service=git-upload-pack"
+REPO_AT = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS"
+
+
+def main_sha():
+    with urllib.request.urlopen(REPO_REFS, timeout=15) as r:
+        m = re.search(rb"([0-9a-f]{40}) refs/heads/main", r.read())
+    return m.group(1).decode() if m else None
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
 POLL = 1.0
@@ -1748,8 +1758,15 @@ class Shell:
             if time.time() >= self.upd_next:
                 self.upd_next = time.time() + 10       # DEVELOPMENT: every 10 s (set back to 3600 when done)
                 try:
-                    with urllib.request.urlopen(f"{REPO_RAW}/VERSION?t={int(time.time())}", timeout=15) as resp:
+                    sha = main_sha()
+                    if sha and sha == getattr(self, "main_sha", None):
+                        self.upd_checked = time.time()
+                        self.GLib.idle_add(self.show_upd_item)
+                        time.sleep(2)
+                        continue
+                    with urllib.request.urlopen(f"{REPO_AT}/{sha}/VERSION" if sha else f"{REPO_RAW}/VERSION", timeout=15) as resp:
                         v = resp.read().decode().strip()
+                    self.main_sha = sha
                     if v and v.replace(".", "").isdigit():
                         self.w.latest = v
                     self.upd_checked = time.time()
@@ -1778,7 +1795,9 @@ class Shell:
             path = os.path.abspath(__file__)
             tmp = path + ".new"
             try:
-                with urllib.request.urlopen(f"{REPO_RAW}/clients/linux/hmms.py?t={int(time.time())}", timeout=30) as resp:
+                sha = getattr(self, "main_sha", None) or main_sha()
+                src = f"{REPO_AT}/{sha}/clients/linux/hmms.py" if sha else f"{REPO_RAW}/clients/linux/hmms.py"
+                with urllib.request.urlopen(src, timeout=30) as resp:
                     code = resp.read()
                 compile(code, path, "exec")                   # only swap in a complete, valid file
                 if b'VERSION = "' not in code:

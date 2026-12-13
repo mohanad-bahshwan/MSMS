@@ -34,7 +34,7 @@ import json, os, re, signal, subprocess, sys, threading, time, urllib.parse, url
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HELPER_VERSION = "1.11.11"   # the widget's "Update available" also updates the helper when GitHub has a newer VERSION
+HELPER_VERSION = "1.11.12"   # the widget's "Update available" also updates the helper when GitHub has a newer VERSION
 REPO_RAW = os.environ.get("HMMS_REPO_RAW", "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main")
 HOST = os.environ.get("HMMS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("HMMS_PORT", "8090"))
@@ -1293,9 +1293,15 @@ def self_update():
         if os.path.exists(wrapper):
             files["mlx_server_wrapped.py"] = wrapper
         new = {}
+        base = REPO_RAW                                  # file:... lets you test from a clone
+        if not REPO_RAW.startswith("file:"):
+            # raw.githubusercontent.com caches a branch ~5 min: ask git which commit main is on, fetch files at it
+            with urllib.request.urlopen("https://github.com/mohanad-bahshwan/MSMS.git/info/refs?service=git-upload-pack", timeout=15) as r:
+                m = re.search(rb"([0-9a-f]{40}) refs/heads/main", r.read())
+            if m:
+                base = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/" + m.group(1).decode()
         for name, path in files.items():
-            q = "" if REPO_RAW.startswith("file:") else f"?t={int(time.time())}"   # file: lets you test from a clone
-            with urllib.request.urlopen(f"{REPO_RAW}/server/{name}{q}", timeout=30) as r:
+            with urllib.request.urlopen(f"{base}/server/{name}", timeout=30) as r:
                 code = r.read()
             compile(code, path, "exec")
             if name == "status_server.py" and b'HELPER_VERSION = "' not in code:
