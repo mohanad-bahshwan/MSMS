@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.15"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.16"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -145,7 +145,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
             </StackPanel>
           </Border>
           <Rectangle x:Name="BrandDiv" Width="1" Height="16" Margin="2,9,6,0" VerticalAlignment="Top" Fill="#1FFFFFFF"/>
-          <WrapPanel x:Name="Chips" Orientation="Horizontal"/>
+          <Grid x:Name="ChipsBox"><WrapPanel x:Name="Chips" Orientation="Horizontal" HorizontalAlignment="Center"/></Grid>
           <Rectangle Width="1" Height="16" Margin="4,9,4,0" VerticalAlignment="Top" Fill="#1FFFFFFF"/>
           <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Margin="0,2,0,2" VerticalAlignment="Top" Background="Transparent" Cursor="Hand" ToolTip="Server controls">
             <Grid>
@@ -239,7 +239,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
 </Window>
 "@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
-foreach ($n in "Pill","TopRow","MemRows","DrawerHost","DrawerClip","Drawer","DrawerChips","Notch","Brand","BrandDiv","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
+foreach ($n in "Pill","TopRow","MemRows","DrawerHost","DrawerClip","Drawer","DrawerChips","Notch","Brand","BrandDiv","BrandText","BrandBadge","Chips","ChipsBox","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
 
@@ -1231,7 +1231,7 @@ function New-MemRow($p) {
 function Render-Memory {
     $pools = @(Mem-Pools)
     if ($pools.Count -eq 0) {
-        if ($MemRows.Visibility -ne "Collapsed") { $MemRows.Visibility = "Collapsed"; $Chips.MinWidth = 0 }
+        if ($MemRows.Visibility -ne "Collapsed") { $MemRows.Visibility = "Collapsed"; $ChipsBox.MinWidth = 0 }
         return
     }
     $order = ($pools | ForEach-Object { $_.id }) -join "|"
@@ -1247,7 +1247,7 @@ function Render-Memory {
     }
     # wide enough for a readable bar: stretch the chips' area, so the power button stays at the right end
     $others = $TopRow.ActualWidth - $Chips.ActualWidth
-    if ($others -gt 0) { $Chips.MinWidth = [Math]::Max(0, 380 - $others) }
+    if ($others -gt 0) { $ChipsBox.MinWidth = [Math]::Max(0, 380 - $others) }
     foreach ($p in $pools) {
         $ui = $script:memUi[$p.id]; if (-not $ui) { continue }
         $ui.label.Text = Mem-Label $p
@@ -1544,28 +1544,78 @@ function Place-Window {
     else { $win.Left = $wa.Left + ($wa.Width - $win.ActualWidth) / 2; $win.Top = $wa.Top - 6 + $script:yoff }
 }
 $win.Add_Loaded({ Place-Window })
+# drag: our own loop (instead of DragMove) so it can show a drop line while the pill is shoved against a side
+function Cursor-Dip {
+    $p = [System.Windows.Forms.Cursor]::Position
+    $k = 1.0; try { $k = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11 } catch {}
+    return [System.Windows.Point]::new($p.X / $k, $p.Y / $k)
+}
+function Edge-Zone {
+    # "left" / "right" when the pill (or the pointer) is pushed against that edge of the screen, else $null
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    $c = Cursor-Dip
+    if ($win.Left + 18 -le $wa.Left + 6 -or $c.X -le $wa.Left + 3) { return "left" }
+    if ($win.Left + $win.ActualWidth - 18 -ge $wa.Right - 6 -or $c.X -ge $wa.Right - 4) { return "right" }
+    return $null
+}
+# the drop line: a thin glowing bar down the whole edge, in its own click-through window
+$edgeWin = New-Object System.Windows.Window
+$edgeWin.WindowStyle = "None"; $edgeWin.AllowsTransparency = $true; $edgeWin.Background = B "#00000000"
+$edgeWin.Topmost = $true; $edgeWin.ShowInTaskbar = $false; $edgeWin.ShowActivated = $false; $edgeWin.ResizeMode = "NoResize"
+$edgeWin.IsHitTestVisible = $false; $edgeWin.Focusable = $false; $edgeWin.Width = 14
+$edgeBar = New-Object System.Windows.Controls.Border; $edgeBar.Width = 4; $edgeBar.CornerRadius = 2; $edgeBar.Background = B "#E63FA0FF"
+$edgeBar.Margin = "0,8,0,8"
+$edgeFx = New-Object System.Windows.Media.Effects.DropShadowEffect; $edgeFx.ShadowDepth = 0; $edgeFx.BlurRadius = 14; $edgeFx.Color = C "#3FA0FF"; $edgeFx.Opacity = 1
+$edgeBar.Effect = $edgeFx
+$edgeWin.Content = $edgeBar
+$script:edgeShown = $null
+function Show-EdgeLine($side) {
+    if ($script:edgeShown -eq $side) { return }
+    $script:edgeShown = $side
+    if (-not $side) { $edgeWin.Hide(); return }
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    $edgeWin.Height = $wa.Height; $edgeWin.Top = $wa.Top
+    if ($side -eq "left") { $edgeWin.Left = $wa.Left; $edgeBar.HorizontalAlignment = "Left"; $edgeBar.Margin = "2,8,0,8" }
+    else { $edgeWin.Left = $wa.Right - $edgeWin.Width; $edgeBar.HorizontalAlignment = "Right"; $edgeBar.Margin = "0,8,2,8" }
+    $edgeWin.Opacity = 0; $edgeWin.Show()
+    Animate-Double $edgeWin ([System.Windows.UIElement]::OpacityProperty) 1 140
+}
+$script:drag = $null
 $win.Add_MouseLeftButtonDown({
     param($s, $e)
     if ($script:cfg.collapsed -or $script:sliding) { return }
-    $l0 = $win.Left; $t0 = $win.Top
-    $ph = $script:pressHead; $script:pressHead = $null
-    try { $win.DragMove() } catch {}
-    if ([Math]::Abs($win.Left - $l0) + [Math]::Abs($win.Top - $t0) -gt 2) {
-        # shoved against the left or right edge of the screen: tuck away into a tab on that side (like window snapping).
-        # The pill comes back where it was before the shove.
-        $wa = [System.Windows.SystemParameters]::WorkArea
-        $cx = [System.Windows.Forms.Cursor]::Position.X
-        $k = 1.0; try { $k = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11 } catch {}
-        $cx = $cx / $k
-        $side = $null
-        if ($win.Left + 18 -le $wa.Left + 6 -or $cx -le $wa.Left + 3) { $side = "left" }
-        elseif ($win.Left + $win.ActualWidth - 18 -ge $wa.Right - 6 -or $cx -ge $wa.Right - 4) { $side = "right" }
+    $c = Cursor-Dip
+    $script:drag = @{ x = $c.X; y = $c.Y; l0 = $win.Left; t0 = $win.Top; moved = $false; ph = $script:pressHead }
+    $script:pressHead = $null
+    [void]$win.CaptureMouse()
+})
+$win.Add_MouseMove({
+    param($s, $e)
+    $d = $script:drag; if (-not $d) { return }
+    $c = Cursor-Dip
+    $dx = $c.X - $d.x; $dy = $c.Y - $d.y
+    if (-not $d.moved -and [Math]::Abs($dx) + [Math]::Abs($dy) -le 3) { return }
+    $d.moved = $true
+    $win.Left = $d.l0 + $dx; $win.Top = $d.t0 + $dy
+    Show-EdgeLine (Edge-Zone)
+})
+$win.Add_LostMouseCapture({ param($s, $e) if ($script:drag) { Show-EdgeLine $null } })
+$win.Add_MouseLeftButtonUp({
+    param($s, $e)
+    $d = $script:drag; if (-not $d) { return }
+    $script:drag = $null
+    $side = $null; if ($d.moved) { $side = Edge-Zone }
+    Show-EdgeLine $null
+    $win.ReleaseMouseCapture()
+    if ($d.moved) {
         if ($side) {
-            $script:cfg.left = [Math]::Max($wa.Left - 18 + 40, [Math]::Min($l0, $wa.Right - $win.ActualWidth + 18 - 40))
+            # shoved against a side: tuck away into a tab there; the pill comes back where it was before the shove
+            $wa = [System.Windows.SystemParameters]::WorkArea
+            $script:cfg.left = [Math]::Max($wa.Left - 18 + 40, [Math]::Min($d.l0, $wa.Right - $win.ActualWidth + 18 - 40))
             $script:cfg.top = $win.Top; $script:cfg.side = $side
             Collapse-Widget
         } else { $script:cfg.left = $win.Left; $script:cfg.top = $win.Top; Save-Config }
-    } elseif ($ph) { Toggle-Group $ph }     # a click (not a drag) on a server's name opens / folds it
+    } elseif ($d.ph) { Toggle-Group $d.ph }     # a click (not a drag) on a server's name opens / folds it
 })
 # keep the pill centred while its width changes, unless the user moved it
 $win.Add_SizeChanged({

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.16
+
+- **Windows: a drop line shows while you drag into a side.** Push the widget against the left or right edge and a glowing blue line runs down that whole edge before you let go; release there and it tucks into that side.
+- **Windows: a lone model is centred** in the widget instead of sitting at the left.
+
 ## 1.11.15
 
 - **Windows: shove the widget into a side of the screen to tuck it away.** Drag it against the left or right edge and it slides into a small tab on that side (like window snapping); click the tab and it comes back where it was. The › button tucks it into the nearer side.
