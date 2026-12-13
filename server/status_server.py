@@ -453,6 +453,8 @@ def host_ram():
             else:
                 used = v.get("Pages active", 0)
             used += v.get("Pages wired down", 0) + v.get("Pages occupied by compressor", 0)
+            global FILE_BACKED
+            FILE_BACKED = v.get("File-backed pages", 0) * page
             return total, used * page
         if WINDOWS:
             import ctypes
@@ -486,6 +488,7 @@ def mac_footprint(pid):
         pass
     return 0
 
+FILE_BACKED = 0   # macOS: bytes in file-backed pages (where an idle llama-server's mapped weights sit)
 MAPPED = {}   # pid -> bytes of memory-mapped model file a llama-server holds in memory (macOS)
 
 def mac_mapped_file(pid):
@@ -653,6 +656,12 @@ def _svc_for(kind, cmd):
 def memory_snapshot():
     total, used = host_ram()
     procs, gpu = scan_procs()
+    if sys.platform == "darwin":
+        # llama.cpp maps its weights from the .gguf file. While it generates, Metal wires them (already in `used`);
+        # once idle they drop back to file-backed pages, which the OS's "Memory Used" leaves out. Add those back,
+        # or the model is subtracted from a total that never held it and System & apps reads 0.
+        mapped = sum(b for pid, b in MAPPED.items() if alive(pid))
+        used += min(mapped, FILE_BACKED)
     g = gpu_totals()
     ram = {"id": "ram", "name": "Unified memory" if sys.platform == "darwin" else "RAM", "total": total, "buckets": []}
     vram = {"id": "gpu", "name": f"GPU · {g[0]}", "total": g[1], "buckets": []} if g else None

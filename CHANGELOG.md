@@ -2,6 +2,7 @@
 
 ## 1.10.2
 
+- **Mac: System & apps no longer drops to 0 while a llama.cpp model sits idle.** Idle, macOS moves the model's mapped weights out of "Memory Used"; the helper now counts them back in. Helper only: `install.sh --update`.
 - **The word inside the memory bar always shows.** On Windows it stayed hidden; now every piece shows its word (SYSTEM, MODEL, CONTEXT, ...), cut short with "…" when the piece is narrow.
 
 ## 1.10.1
