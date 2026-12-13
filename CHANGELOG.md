@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.10
+
+- **Status line readable, right below the name.** "Reading 64%" / "31 t/s" sit on their own line just under the model (or server) name, at a readable size, inside the pill's fixed height and never wider than the name.
+
 ## 1.11.9
 
 - **Development: checks for updates every 10 seconds.** To be set back to once an hour when development is done.
