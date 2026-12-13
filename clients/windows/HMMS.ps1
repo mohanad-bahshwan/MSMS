@@ -323,8 +323,10 @@ function New-Chip($m) {
     # clips: a glow squeezed into the LED's 14 px box got cut into a hard-edged frame, most visible in green.
     $halo = New-Object System.Windows.Shapes.Ellipse
     $halo.IsHitTestVisible = $false; $halo.Opacity = 0
-    $halo.Width = 34; $halo.Height = 34
-    [System.Windows.Controls.Canvas]::SetLeft($halo, -10); [System.Windows.Controls.Canvas]::SetTop($halo, -10)
+    # 28 px = the LED's 14 + 7 on each side: exactly the pill's own frame (padding 5 + margin 2), the same for
+    # every pill, green or red, so no row or drawer edge can cut the glow off
+    $halo.Width = 28; $halo.Height = 28
+    [System.Windows.Controls.Canvas]::SetLeft($halo, -7); [System.Windows.Controls.Canvas]::SetTop($halo, -7)
     $hg = New-Object System.Windows.Media.RadialGradientBrush
     $h0 = [System.Windows.Media.GradientStop]::new((C $p.glow), 0.12)
     $h1 = [System.Windows.Media.GradientStop]::new((C ("#00" + $p.glow.TrimStart("#"))), 1)
@@ -504,10 +506,10 @@ function Lock-In($chip) {
     $Pill.BorderBrush.GradientStops[0].BeginAnimation([System.Windows.Media.GradientStop]::ColorProperty,
         (Key-Colors @(@(0, "#CC7CFFA4"), @(1100, "#997CFFA4"), @(1700, "#40FFFFFF"))))
     foreach ($scaleProp in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
-        $chip.haloScale.BeginAnimation($scaleProp, (Key-Doubles @(@(0, 1.0), @(150, 1.45), @(700, 1.0))))
+        $chip.haloScale.BeginAnimation($scaleProp, (Key-Doubles @(@(0, 1.0), @(150, 1.0), @(700, 1.0))))
     }
     $chip.fx.BeginAnimation([System.Windows.UIElement]::OpacityProperty,
-        (Key-Doubles @(@(0, 0.9), @(700, $LIVE_GLOW))))
+        (Key-Doubles @(@(0, 1.0), @(700, $LIVE_GLOW))))   # burst by brightness, not size: stays inside the frame
 }
 
 function Set-BarColor($chip, $hex) {
