@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.8.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.8.1"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -284,6 +284,7 @@ function New-Chip($m) {
 
     # LED: soft halo + glass bulb with specular highlight
     $g = New-Object System.Windows.Controls.Grid; $g.Width = 14; $g.Height = 14; $g.VerticalAlignment = "Center"
+    $glowLayer = New-Object System.Windows.Controls.Canvas; $glowLayer.IsHitTestVisible = $false; $glowLayer.ClipToBounds = $false
     $core = New-Object System.Windows.Shapes.Ellipse
     $rg = New-Object System.Windows.Media.RadialGradientBrush
     $rg.GradientOrigin = "0.38,0.32"; $rg.Center = "0.45,0.42"; $rg.RadiusX = 0.62; $rg.RadiusY = 0.62
@@ -294,22 +295,25 @@ function New-Chip($m) {
     $rg.GradientStops.Add($s0); $rg.GradientStops.Add($s1); $rg.GradientStops.Add($s2)
     $core.Fill = $rg; $core.Stroke = B "#66000000"; $core.StrokeThickness = 0.8
     # glow: a soft radial gradient behind the bulb. (A DropShadowEffect here left dark boxes behind the LED
-    # on some graphics drivers; a plain gradient can't.) It is scaled up with a render transform, so layout
-    # never clips it.
+    # on some graphics drivers; a plain gradient can't.) It is drawn at full size on a Canvas, which never
+    # clips: a glow squeezed into the LED's 14 px box got cut into a hard-edged frame, most visible in green.
     $halo = New-Object System.Windows.Shapes.Ellipse
     $halo.IsHitTestVisible = $false; $halo.Opacity = 0
+    $halo.Width = 34; $halo.Height = 34
+    [System.Windows.Controls.Canvas]::SetLeft($halo, -10); [System.Windows.Controls.Canvas]::SetTop($halo, -10)
     $hg = New-Object System.Windows.Media.RadialGradientBrush
-    $h0 = [System.Windows.Media.GradientStop]::new((C $p.glow), 0.25)
+    $h0 = [System.Windows.Media.GradientStop]::new((C $p.glow), 0.12)
     $h1 = [System.Windows.Media.GradientStop]::new((C ("#00" + $p.glow.TrimStart("#"))), 1)
     $hg.GradientStops.Add($h0); $hg.GradientStops.Add($h1)
     $halo.Fill = $hg
-    $haloScale = New-Object System.Windows.Media.ScaleTransform 2.4, 2.4
+    $haloScale = New-Object System.Windows.Media.ScaleTransform 1, 1
     $halo.RenderTransformOrigin = "0.5,0.5"; $halo.RenderTransform = $haloScale
+    $glowLayer.Children.Add($halo) | Out-Null
     $fx = $halo
     $shine = New-Object System.Windows.Shapes.Ellipse
     $shine.Width = 5; $shine.Height = 3; $shine.Margin = "0,2.5,3,0"; $shine.VerticalAlignment = "Top"; $shine.HorizontalAlignment = "Center"
     $shine.Fill = B "#A6FFFFFF"; $shine.IsHitTestVisible = $false
-    $g.Children.Add($halo) | Out-Null; $g.Children.Add($core) | Out-Null; $g.Children.Add($shine) | Out-Null
+    $g.Children.Add($glowLayer) | Out-Null; $g.Children.Add($core) | Out-Null; $g.Children.Add($shine) | Out-Null
 
     $name = New-Object System.Windows.Controls.TextBlock
     $name.Text = $m.name; if ($m.short) { $name.Text = $m.short }; $name.FontFamily = $FONT; $name.FontSize = 12.5; $name.Margin = "8,0,0,0"; $name.VerticalAlignment = "Center"
@@ -400,7 +404,7 @@ function Set-ChipState($chip, $m, $serverUp) {
     Animate-Color $chip.haloStops[0] $cp $p.glow 450
     Animate-Color $chip.haloStops[1] $cp ("#00" + $p.glow.TrimStart("#")) 450
     $op = [System.Windows.UIElement]::OpacityProperty
-    if ($state -eq "unknown") { Animate-Double $chip.fx $op 0 300 } elseif ($state -eq "dead") { Animate-Double $chip.fx $op 0.4 450 } else { Animate-Double $chip.fx $op 0.7 450 }
+    if ($state -eq "unknown") { Animate-Double $chip.fx $op 0 300 } elseif ($state -eq "dead") { Animate-Double $chip.fx $op 0.42 450 } else { Animate-Double $chip.fx $op $LIVE_GLOW 450 }
 
     if ($state -ne "loading") { $chip.core.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) }
     $fg = [System.Windows.Media.SolidColorBrush]::ColorProperty
@@ -412,6 +416,7 @@ function Set-ChipState($chip, $m, $serverUp) {
 # ---------- rev up (blue) and lock-in (green) ----------
 # pulse period per fifth of the load: idle rev -> redline
 $REV_MS = @(720, 520, 360, 240, 150)
+$LIVE_GLOW = 0.45   # green glow strength: matches how the red one reads
 function Pulse($ms, $from, $to) {
     $a = [System.Windows.Media.Animation.DoubleAnimation]::new($from, $to, (Dur $ms))
     $a.AutoReverse = $true; $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
@@ -475,10 +480,10 @@ function Lock-In($chip) {
     $Pill.BorderBrush.GradientStops[0].BeginAnimation([System.Windows.Media.GradientStop]::ColorProperty,
         (Key-Colors @(@(0, "#CC7CFFA4"), @(1100, "#997CFFA4"), @(1700, "#40FFFFFF"))))
     foreach ($scaleProp in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
-        $chip.haloScale.BeginAnimation($scaleProp, (Key-Doubles @(@(0, 2.4), @(150, 3.6), @(700, 2.4))))
+        $chip.haloScale.BeginAnimation($scaleProp, (Key-Doubles @(@(0, 1.0), @(150, 1.45), @(700, 1.0))))
     }
     $chip.fx.BeginAnimation([System.Windows.UIElement]::OpacityProperty,
-        (Key-Doubles @(@(0, 1.0), @(700, 0.7))))
+        (Key-Doubles @(@(0, 0.9), @(700, $LIVE_GLOW))))
 }
 
 function Set-BarColor($chip, $hex) {
@@ -516,7 +521,7 @@ function Set-Activity($chip, $a) {
             Animate-Double $chip.sweep $op 0 300
             Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) 1 200
             Animate-Double $chip.bar $op 0 500
-            $chip.fx.BeginAnimation($fxOp, (Pulse 260 0.85 0.35))
+            $chip.fx.BeginAnimation($fxOp, (Pulse 260 0.6 0.25))
         }
     } elseif ($chip.actPhase -ne "idle") {
         $chip.act.Visibility = "Collapsed"
@@ -524,7 +529,7 @@ function Set-Activity($chip, $a) {
         $chip.sweepMove.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
         Animate-Double $chip.bar $op 0 400
         $chip.fx.BeginAnimation($fxOp, $null)
-        if ($chip.state -eq "live") { Animate-Double $chip.fx $fxOp 0.7 300 }
+        if ($chip.state -eq "live") { Animate-Double $chip.fx $fxOp $LIVE_GLOW 300 }
     }
     $chip.actPhase = $phase
 }
@@ -744,7 +749,7 @@ function Set-Orb($u, $led) {
     Animate-Color $u.haloStops[0] $cp $p.glow 450
     Animate-Color $u.haloStops[1] $cp ("#00" + $p.glow.TrimStart("#")) 450
     $op = [System.Windows.UIElement]::OpacityProperty
-    $glow = @{ live = 0.6; loading = 0.65; idle = 0.4; dead = 0.3 }[$led]
+    $glow = @{ live = 0.45; loading = 0.6; idle = 0.4; dead = 0.35 }[$led]
     if ($led -eq "loading") { $u.orb.BeginAnimation($op, (Pulse 520 1 0.45)) } else { $u.orb.BeginAnimation($op, $null); $u.orb.Opacity = 1 }
     Animate-Double $u.halo $op $glow 450
     $u.led = $led
@@ -774,11 +779,13 @@ function New-Segment($g, $first) {
     $hp = New-Object System.Windows.Controls.StackPanel; $hp.Orientation = "Horizontal"; $hp.VerticalAlignment = "Center"
     $og = New-Object System.Windows.Controls.Grid; $og.Width = 9; $og.Height = 9; $og.VerticalAlignment = "Center"
     $halo = New-Object System.Windows.Shapes.Ellipse; $halo.IsHitTestVisible = $false; $halo.Opacity = 0
+    $halo.Width = 24; $halo.Height = 24
+    [System.Windows.Controls.Canvas]::SetLeft($halo, -7.5); [System.Windows.Controls.Canvas]::SetTop($halo, -7.5)
     $hg = New-Object System.Windows.Media.RadialGradientBrush
-    $h0 = [System.Windows.Media.GradientStop]::new((C "#000000"), 0.2)
+    $h0 = [System.Windows.Media.GradientStop]::new((C "#000000"), 0.1)
     $h1 = [System.Windows.Media.GradientStop]::new((C "#00000000"), 1)
     $hg.GradientStops.Add($h0); $hg.GradientStops.Add($h1); $halo.Fill = $hg
-    $halo.RenderTransformOrigin = "0.5,0.5"; $halo.RenderTransform = New-Object System.Windows.Media.ScaleTransform 2.6, 2.6
+    $orbGlow = New-Object System.Windows.Controls.Canvas; $orbGlow.IsHitTestVisible = $false; $orbGlow.Children.Add($halo) | Out-Null
     $orb = New-Object System.Windows.Shapes.Ellipse
     $rg = New-Object System.Windows.Media.RadialGradientBrush
     $rg.GradientOrigin = "0.35,0.3"; $rg.Center = "0.45,0.42"; $rg.RadiusX = 0.62; $rg.RadiusY = 0.62
@@ -787,7 +794,7 @@ function New-Segment($g, $first) {
     $s2 = [System.Windows.Media.GradientStop]::new((C "#2E2E33"), 1)
     $rg.GradientStops.Add($s0); $rg.GradientStops.Add($s1); $rg.GradientStops.Add($s2)
     $orb.Fill = $rg
-    $og.Children.Add($halo) | Out-Null; $og.Children.Add($orb) | Out-Null
+    $og.Children.Add($orbGlow) | Out-Null; $og.Children.Add($orb) | Out-Null
     $name = New-Object System.Windows.Controls.TextBlock
     $name.Text = $g.title; $name.FontFamily = $FONT; $name.FontSize = 11; $name.FontWeight = "Bold"; $name.Margin = "7,0,0,0"
     $name.VerticalAlignment = "Center"; $name.Foreground = B "#EBFFFFFF"

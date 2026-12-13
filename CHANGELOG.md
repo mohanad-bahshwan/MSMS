@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.1
+
+- Windows: the green LED's glow no longer gets cut into a hard-edged frame. The glow is now drawn at full size on a layer that can't clip, and green glows at the same strength as red (it used to be nearly twice as strong). Same for the server lights in the segment view.
+
 ## 1.8.0
 
 - **HMMS is now MSMS: Model Server Memory Status.** It long outgrew "Hermes MLX Model Status": it shows and controls MLX, llama.cpp, A1111 / Forge, ComfyUI and SillyTavern. New repo address: github.com/mohanad-bahshwan/MSMS (the old one redirects).
