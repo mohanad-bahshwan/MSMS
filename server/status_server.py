@@ -269,6 +269,12 @@ def model_size(model_id):
         _sizes[model_id] = total
     return _sizes[model_id]
 
+def served_ids():
+    """Model ids the server itself lists. Includes models served through a router or proxy in front of
+    mlx_lm.server that aren't in the Hugging Face cache; those may be loaded too."""
+    code, listing = get("/v1/models")
+    return [m.get("id") for m in (listing or {}).get("data", [])] if code == 200 else []
+
 def cached_models():
     out = []
     try:
@@ -372,7 +378,7 @@ def start_action(kind, model_id=None):
         if kind == "load":
             if not model_id:
                 return 400, False, "No model given"
-            if model_id not in cached_models() and not snapshot_dir(model_id):
+            if model_id not in cached_models() and not snapshot_dir(model_id) and model_id not in served_ids():
                 return 404, False, f"{short(model_id)} isn't installed on the MLX machine"
             size = model_size(model_id)
             mem, limit = mem_info()
@@ -480,6 +486,22 @@ def mac_footprint(pid):
         pass
     return 0
 
+MAPPED = {}   # pid -> bytes of memory-mapped model file a llama-server holds in memory (macOS)
+
+def mac_mapped_file(pid):
+    """llama.cpp maps the .gguf file and pins it for the GPU (Metal). Those pages are real, wired memory,
+    but phys_footprint leaves them out: without this, a llama.cpp model looks tiny and its weights
+    land in "System & apps"."""
+    try:
+        out = subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
+        m = re.search(r"^\s*([\d.]+)\s*([KMG]?B)\s+([\d.]+)\s*([KMG]?B)\s+[\d.]+\s*[KMG]?B\s+\d+\s+mapped file\s*$", out, re.M)
+        if m:
+            u = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}
+            return int(float(m.group(1)) * u[m.group(2)] + float(m.group(3)) * u[m.group(4)])
+    except Exception:
+        pass
+    return 0
+
 def ai_kind(cmd):
     c = cmd.lower().replace("\\", "/")
     if "status_server.py" in c or "hmms.py" in c or "hmms.ps1" in c:
@@ -522,7 +544,12 @@ def scan_procs():
             for line in out.splitlines():
                 parts = line.split(None, 2)
                 if len(parts) == 3 and ai_kind(parts[2]):
-                    procs[int(parts[0])] = (mac_footprint(int(parts[0])) or int(parts[1]) * 1024, parts[2])
+                    pid = int(parts[0])
+                    fp = mac_footprint(pid) or int(parts[1]) * 1024
+                    if ai_kind(parts[2]) == "llama":       # + the mapped model file (not in phys_footprint)
+                        MAPPED[pid] = mac_mapped_file(pid)
+                        fp += MAPPED[pid]
+                    procs[pid] = (fp, parts[2])
         else:
             for d in os.listdir("/proc"):
                 if not d.isdigit():
@@ -579,9 +606,11 @@ def _arg(cmd, *names):
 
 def _llama_model(cmd):
     """Which model a llama-server process holds: (id, file size) or (None, 0) for the router itself."""
+    alias = _arg(cmd, "-a", "--alias")
+    if alias and alias in MEM_HINT["ids"]:          # started with --alias <model id>: that's its name
+        return alias, MEM_HINT["sizes"].get(alias, 0)
     path = _arg(cmd, "-m", "--model")
     if not path:
-        alias = _arg(cmd, "-a", "--alias")
         if not alias:
             return None, 0
         path = alias
@@ -672,6 +701,10 @@ def memory_snapshot():
             if vram is not None and v_b:
                 add(ram, f"r:{mid}", "runtime", f"{label} (in RAM)", rss,
                     "llama-server memory in RAM: CPU layers, file pages, buffers")
+            elif sys.platform == "darwin" and MAPPED.get(pid):
+                wr = MAPPED[pid]
+                add(ram, f"w:{mid}", "weights", label, wr, "model weights (mapped from the .gguf file, pinned for the GPU)")
+                add(ram, f"c:{mid}", "context", f"{label} context", rss - wr, ctx_note + " (+ compute buffers)")
             else:
                 wr = min(size, rss) if size else 0
                 add(ram, f"w:{mid}", "weights", label, wr, "model weights")

@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.10.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.10.1"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.10.1
+
+- **Update the server without reinstalling.** One line replaces the helper (and the MLX wrapper) and restarts them, keeping every setting: `curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash -s -- --update`. The MLX server only restarts if its wrapper changed.
+- **Memory gauge: llama.cpp on a Mac shows its real size.** llama.cpp maps the .gguf file and pins it for the GPU; macOS leaves those pages out of a process's footprint, so a model holding ~11 GB showed as ~1.5 GB and the rest landed in "System & apps". The helper now counts the mapped model file as the model's weights.
+- A llama-server started with `--alias <model id>` is named by that id on the gauge (not by its .gguf file name).
+- Models the server lists that aren't in the Hugging Face cache (served through a router or proxy in front of mlx_lm.server) can be loaded from the pill.
+- Needs the new helper: run the `--update` line above on the model machine. The widget updates with the Update available button.
+
 ## 1.10.0
 
 - **Never wider than the screen.** The pill knows the width of the screen it's on. Several servers: the servers sit in one row, and the one you click opens a drawer below with its models side by side, wrapping onto more rows as needed (up to 5, then "+N more" opens the full list). The drawer slides open, edged in the server's colour, with a notch pointing at it. One server with many models wraps the same way (up to 4 rows).
