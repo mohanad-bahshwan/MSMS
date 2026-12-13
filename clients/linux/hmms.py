@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.18"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.19"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
 # limit) and fetch files by that commit (can't be stale)
@@ -64,11 +64,11 @@ def hexc(h, a=1.0):
 PALETTE = {
     "live":    {"hi": "#D8FFE2", "mid": "#2EE36A", "lo": "#0A6A2B", "glow": "#33FF77", "label": "LIVE"},
     "loading": {"hi": "#D6ECFF", "mid": "#2F8CFF", "lo": "#0B3C8F", "glow": "#3FA0FF", "label": "LOADING"},
-    "dead":    {"hi": "#FFC2C2", "mid": "#F0353A", "lo": "#6E0B0E", "glow": "#FF3B40", "label": "OFFLOADED"},
+    "dead":    {"hi": "#D4D6DB", "mid": "#6C7078", "lo": "#2B2D32", "glow": "#000000", "label": "OFFLOADED"},   # off = grey
     "unknown": {"hi": "#E0E0E0", "mid": "#7E7E86", "lo": "#2E2E33", "glow": "#000000", "label": "NO SIGNAL"},
     "idle":    {"hi": "#FFF1C9", "mid": "#FFC23A", "lo": "#7A4D00", "glow": "#FFC94D", "label": "READY"},
 }
-GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.55, "unknown": 0.0, "idle": 0.6}
+GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.0, "unknown": 0.0, "idle": 0.6}
 REV_MS = [720, 520, 360, 240, 150]          # rev-up pulse per fifth of the load: idle -> redline
 BLUE, MINT, GREEN, BLACK = hexc("#3FA0FF"), hexc("#7FC4FF"), hexc("#33FF77"), hexc("#000000")   # MINT: revving (reading %) is blue
 DOT = "  ·  "
@@ -948,7 +948,7 @@ class Widget:
         ox, oy = x + 10 + 4.5, y + h / 2
         p = PALETTE[g["led"]]
         k = 0.5 + 0.5 * math.sin(gs["ph"] * math.pi) if g["led"] == "loading" else 1.0
-        glow = {"live": 0.55, "loading": 0.6, "idle": 0.35, "dead": 0.25}.get(g["led"], 0.0) * k
+        glow = {"live": 0.55, "loading": 0.6, "idle": 0.35, "dead": 0.0}.get(g["led"], 0.0) * k
         if glow > 0.01:
             rg = cairo.RadialGradient(ox, oy, 0, ox, oy, 11)
             rg.add_color_stop_rgba(0, col[0], col[1], col[2], glow)

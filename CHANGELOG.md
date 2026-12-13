@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.19
+
+- **Off is grey, not red.** A model that isn't loaded (and a server that's offline) shows a grey light with no glow.
+
 ## 1.11.18
 
 - **Windows: label left, power right, models centred.** The server label stays at the left end and the power / hide buttons at the right end; the models sit in the middle with equal space on both sides.
