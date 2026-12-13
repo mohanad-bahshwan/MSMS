@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.8"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.9"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -1722,7 +1722,7 @@ class Shell:
         time.sleep(5)
         while self.running:
             if time.time() >= self.upd_next:
-                self.upd_next = time.time() + 300      # checks GitHub by itself every 5 minutes
+                self.upd_next = time.time() + 10       # DEVELOPMENT: every 10 s (set back to 3600 when done)
                 try:
                     with urllib.request.urlopen(f"{REPO_RAW}/VERSION?t={int(time.time())}", timeout=15) as resp:
                         v = resp.read().decode().strip()

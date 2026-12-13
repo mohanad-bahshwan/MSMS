@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.9
+
+- **Development: checks for updates every 10 seconds.** To be set back to once an hour when development is done.
+
 ## 1.11.8
 
 - **Checks for updates by itself every 5 minutes** (was once an hour), so the update dot appears without opening any menu.
