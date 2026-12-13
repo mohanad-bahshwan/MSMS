@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.4"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.5"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1146,9 +1146,7 @@ function New-MemSeg($poolId, $b) {
     }
     $wd = Mem-Word $b
     if ($wd) {
-        $hx = (Mem-Color $b).TrimStart("#"); $rr = [Convert]::ToInt32($hx.Substring(0, 2), 16); $gg = [Convert]::ToInt32($hx.Substring(2, 2), 16); $bb = [Convert]::ToInt32($hx.Substring(4, 2), 16)
-        $fg = "#F2FFFFFF"; if ((0.299 * $rr + 0.587 * $gg + 0.114 * $bb) / 255 -gt 0.62) { $fg = "#D9141418" }
-        if ((Mem-Kind $b) -eq "system") { $fg = "#FF2E333B" }   # SYSTEM: dark grey on the grey piece
+        $fg = "#FF000000"   # every word inside the bar is black
         $lw = New-MemWord $wd $fg
         $g.Children.Add($lw) | Out-Null; $g.Tag.word = $lw
     }
@@ -1209,12 +1207,8 @@ function Render-Memory {
         $ui.label.Text = Mem-Label $p
         $frac = $p.used / $p.total
         $ui.text.Text = "$('{0:N1}' -f ($p.used / $GB)) / $([Math]::Round($p.total / $GB)) GB"
-        if ($frac -gt 0.9) { $ui.text.Foreground = B "#FF5A5F"; $ui.track.BorderBrush = B "#99FF5A5F" }
-        elseif ($frac -gt 0.8) { $ui.text.Foreground = B "#FFC94D"; $ui.track.BorderBrush = B "#14FFFFFF" }
-        else { $ui.text.Foreground = B "#C7FFFFFF"; $ui.track.BorderBrush = B "#14FFFFFF" }
-        if ($frac -gt 0.9 -and -not $ui.warn) {
-            $ui.warn = $true; $ui.track.BorderBrush.BeginAnimation([System.Windows.Media.SolidColorBrush]::OpacityProperty, (Pulse 600 1 0.25))
-        } elseif ($frac -le 0.9) { $ui.warn = $false }
+        # one calm look at any fill: the figure in the same colour as the MEMORY label, no red/amber, no pulsing outline
+        $ui.text.Foreground = B "#6BFFFFFF"; $ui.track.BorderBrush = B "#14FFFFFF"
         $bw = $ui.track.ActualWidth - 2
         if ($bw -le 0) { $bw = 220 }
         $ui.clip.Rect = [System.Windows.Rect]::new(0, 0, $bw, 14)
@@ -1240,7 +1234,7 @@ function Render-Memory {
         # the rest of the bar is free memory (hover it too)
         if (-not $ui.free) {
             $f = New-Object System.Windows.Controls.Grid; $f.Height = 14; $f.Background = B "#01FFFFFF"; $f.ClipToBounds = $true
-            $fw = New-MemWord $MEM_WORD["free"] "#59FFFFFF"; $f.Children.Add($fw) | Out-Null
+            $fw = New-MemWord $MEM_WORD["free"] "#59FFFFFF"   # FREE sits on the empty track: dim white, black wouldn't show; $f.Children.Add($fw) | Out-Null
             $f.Tag = @{ pool = $p.id; word = $fw }
             $f.Add_MouseEnter({ param($sn, $e) Show-MemInfo $sn.Tag.pool "<free>" })
             $f.Add_MouseLeave({ param($sn, $e) Hide-MemInfo $sn.Tag.pool })

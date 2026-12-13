@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.4"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.5"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -871,7 +871,7 @@ class Widget:
             bx, bw, bh = x0 + 16 + labw + 10, pw - 32 - labw - 10 - rw - 10, 14
             by = cy - bh / 2
             frac = p["used"] / p["total"]
-            pc = hexc("#FF5A5F") if frac > 0.9 else hexc("#FFC94D") if frac > 0.8 else (1, 1, 1, 0.78)
+            pc = (1, 1, 1, 0.42)      # same colour as the MEMORY label at any fill: no red/amber
             self.text.draw(cr, rtexts[pi], x0 + pw - 16 - rw, cy, 10, "semibold", (pc[0], pc[1], pc[2], pc[3] * fade))
             rounded(cr, bx, by, bw, bh, bh / 2); cr.set_source_rgba(1, 1, 1, 0.07 * fade); cr.fill()
             self.regions.append(("membar", p["id"], bx, cy - MEM_ROW / 2, bw, MEM_ROW))
@@ -902,10 +902,7 @@ class Widget:
                     px = 8.5
                     word = self.text.fit(cr, word, px, "bold", w - 7)
                     tw = self.text.width(cr, word, px, "bold")
-                    lum = 0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2]
-                    tc = (0.08, 0.08, 0.1, 0.85 * lit * fade) if lum > 0.62 else (1, 1, 1, 0.95 * lit * fade)
-                    if self.mem_kind(b) == "system":      # SYSTEM: dark grey on the grey piece
-                        tc = (0.18, 0.2, 0.23, lit * fade)
+                    tc = (0, 0, 0, lit * fade)            # every word inside the bar is black
                     self.text.draw(cr, word, x + (w - 1) / 2 - tw / 2, cy, px, "bold", tc)
                 self.regions.append(("memseg", (p["id"], b["key"]), x, cy - MEM_ROW / 2, w, MEM_ROW))
                 x += w
@@ -919,7 +916,7 @@ class Widget:
             cr.restore()
             rounded(cr, bx + 0.5, by + 0.5, bw - 1, bh - 1, bh / 2 - 0.5); cr.set_source_rgba(1, 1, 1, 0.08 * fade)
             cr.set_line_width(1); cr.stroke()
-            if frac > 0.9:     # nearly full: a red glow pulses at the end of the bar
+            if False:          # (no red pulse when nearly full)
                 k = 0.5 + 0.5 * math.sin(now * 5)
                 rg = cairo.RadialGradient(x, cy, 0, x, cy, 12)
                 rg.add_color_stop_rgba(0, 1, 0.3, 0.32, 0.55 * k * fade); rg.add_color_stop_rgba(1, 1, 0.3, 0.32, 0)

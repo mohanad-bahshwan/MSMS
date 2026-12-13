@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.5
+
+- **Memory gauge: no red.** The used / total figure is always the same colour as the MEMORY label, and the bar no longer gets a red pulsing outline when nearly full.
+- **Every word inside the bar is black.**
+
 ## 1.11.4
 
 - **Windows: "Close widget" no longer kills it when it follows Hermes.** It hides until Hermes next starts, then comes back by itself. (Before, it quit until the next login, so restarting Hermes didn't bring it back.)
