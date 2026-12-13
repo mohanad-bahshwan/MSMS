@@ -30,6 +30,14 @@ function YesNo($q, $def) {
     if ([string]::IsNullOrWhiteSpace($a)) { return $def }
     return $a.Trim() -match '^(y|yes)$'
 }
+function Port-Url($in, $baseUrl) {
+    # "7860" -> same host as $baseUrl on that port; a full address is kept as typed
+    $in = "$in".Trim().TrimEnd("/")
+    if ($in -match '^\d+$') { return ($baseUrl -replace ':\d+$', '') + ":$in" }
+    if ($in -notmatch '^https?://') { $in = "http://$in" }
+    return $in
+}
+function Url-Port($u) { if ($u -match ':(\d+)$') { return $Matches[1] } else { return "" } }
 function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Write-Host $t } }
 function Q($s) { return "'" + ($s -replace "'", "''") + "'" }      # single-quoted PowerShell string
 function Split-Cmd($s) {
@@ -286,8 +294,8 @@ if ($managed) {
         catch { if ($_.Exception.Response) { $serverUrl = $u; break } }
     }
     while ($true) {
-        $serverUrl = (Ask "  Where does your llama-server answer?" $serverUrl).TrimEnd("/")
-        if ($serverUrl -notmatch '^https?://') { $serverUrl = "http://$serverUrl" }
+        $pin = Ask "  llama-server port (or a full address)" (Url-Port $serverUrl)
+        $serverUrl = Port-Url $pin $serverUrl
         try { Invoke-RestMethod -TimeoutSec 4 "$serverUrl/health" | Out-Null; Say "  llama-server answers at $serverUrl" Green; break }
         catch {
             if ($_.Exception.Response) { Say "  llama-server answers at $serverUrl (still loading)" Green; break }
@@ -355,8 +363,8 @@ if (YesNo "  Do you also run any of these on this computer: A1111 / Forge, Comfy
         if (-not (YesNo "  Add $($k.title)$hint?" $def)) { continue }
         $u = $k.url; if ($prevK -and $prevK.url) { $u = [string]$prevK.url }
         while ($true) {
-            $u = (Ask "    $($k.name) address" $u).TrimEnd("/")
-            if ($u -notmatch '^https?://') { $u = "http://$u" }
+            $pin = Ask "    $($k.name) port (or a full address)" (Url-Port $u)
+            $u = Port-Url $pin $u
             $code = Url-Answers $u $k.probe
             if ($code -eq 200) { Say "    $($k.name) answers at $u" Green; break }
             if ($k.kind -eq "a1111" -and $code -gt 0) {

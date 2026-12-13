@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1
+
+- **Ports instead of long addresses.** The installers ask for just a port where they already know the computer:
+  - Step 1: A1111 / ComfyUI / SillyTavern ("A1111 port [7860]") and, in watch-only mode, "llama-server port [8080]".
+  - Step 2: "Enter a port or address manually" takes a bare port (e.g. `8091`) and uses the address Hermes already knows (its Tailscale address when there is one).
+  A full address still works everywhere.
+
 ## 1.6.0
 
 - **Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill.** The server installer now asks once whether you run any of them on that computer, then sets each up: its address (checked) and, for A1111 and ComfyUI, its models folder (found from the running app when it can). Each gets its own section on the pill:

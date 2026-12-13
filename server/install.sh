@@ -430,8 +430,11 @@ if yesno "  Do you also run any of these on this computer: A1111 / Forge, ComfyU
     yesno "  Add $T$HINT?" "$DEF" || continue
     PU=$(svc_prev $K url); [ -n "$PU" ] && U="$PU"
     while :; do
-      U=$(ask "    $N address" "$U"); U="${U%/}"
-      case "$U" in http://*|https://*) ;; *) U="http://$U" ;; esac
+      PIN=$(ask "    $N port (or a full address)" "${U##*:}"); PIN="${PIN%/}"
+      case "$PIN" in
+        *[!0-9]*|"") U="$PIN"; case "$U" in http://*|https://*) ;; *) U="http://$U" ;; esac ;;
+        *) U="${U%:*}:$PIN" ;;                       # just a port: same host
+      esac
       CODE=$(url_code "$U$P")
       if [ "$CODE" = 200 ]; then say "    \033[32m$N answers at $U\033[0m"; break; fi
       if [ "$K" = a1111 ] && [ -n "$CODE" ] && [ "$CODE" != 000 ]; then

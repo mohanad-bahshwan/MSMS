@@ -213,7 +213,7 @@ while ($true) {
             Write-Host "  -  $($c.addr)  -  " -NoNewline
             Write-Host $c.note -ForegroundColor $(if ($c.ok) { "Green" } else { "Yellow" })
         }
-        Write-Host "    $n) Enter an address manually"
+        Write-Host "    $n) Enter a port or address manually"
         Write-Host ""
         Write-Host "  Type ONE number for one server, or SEVERAL numbers separated by commas for several:"
         Write-Host "    1,3      = servers 1 and 3"
@@ -235,9 +235,14 @@ while ($true) {
     $sel = New-Object System.Collections.ArrayList
     foreach ($p in $picks) {
         if ($p -eq $n) {
-            $typed = Read-Host "  Type the helper address, or several separated by commas (for example: 192.168.1.20, my-pc.local:8090)"
+            # a bare port uses the host Hermes already knows (a Tailscale address if there is one)
+            $kh = $null
+            foreach ($c in $cands) { $h = Host-Of $c.addr; if ($h -like "100.*") { $kh = $h; break }; if (-not $kh) { $kh = $h } }
+            if ($kh) { $typed = Read-Host "  Type the helper port (it uses $kh), or a full address. Several: separate with commas (e.g. 8090, 8091)" }
+            else { $typed = Read-Host "  Type the helper address, or several separated by commas (for example: 192.168.1.20, my-pc.local:8090)" }
             foreach ($t in ("$typed" -split ',')) {
                 $t = $t.Trim(); if (-not $t) { continue }
+                if ($t -match '^\d+$' -and $kh) { $t = "${kh}:$t" }
                 $u = Normalize $t; [void]$sel.Add([pscustomobject]@{ url = $u; name = (Host-Of $u) })
             }
         } else {

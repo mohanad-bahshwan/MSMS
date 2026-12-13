@@ -208,7 +208,7 @@ while true; do
     say ""
     say "  Which model server(s) should the widget show?"
     for i in "${!LINES[@]}"; do say "    $((i + 1))) ${LINES[$i]}"; done
-    say "    $N) Enter an address manually"
+    say "    $N) Enter a port or address manually"
     say ""
     say "  Type ONE number for one server, or SEVERAL numbers separated by commas for several:"
     say "    1,3      = servers 1 and 3"
@@ -232,10 +232,21 @@ while true; do
   fi
   for p in "${PICKS[@]}"; do
     if [ "$p" -eq "$N" ]; then
-      printf '  Type the helper address, or several separated by commas (for example: 192.168.1.20, my-pc.local:8090): ' > "$TTY"
+      # a bare port uses the host Hermes already knows (a Tailscale address if there is one)
+      KH=""
+      for a in ${ADDRS[@]+"${ADDRS[@]}"}; do h=$(host_of "$a"); case "$h" in 100.*) KH="$h"; break ;; esac; [ -z "$KH" ] && KH="$h"; done
+      if [ -n "$KH" ]; then
+        printf '  Type the helper port (it uses %s), or a full address. Several: separate with commas (e.g. 8090, 8091): ' "$KH" > "$TTY"
+      else
+        printf '  Type the helper address, or several separated by commas (for example: 192.168.1.20, my-pc.local:8090): ' > "$TTY"
+      fi
       read -r IN < "$TTY" || IN=""
       IFS=',' read -r -a MAN <<< "$(printf '%s' "$IN" | tr -d ' ')"
-      for m in "${MAN[@]}"; do [ -n "$m" ] && { u=$(normalize "$m"); SEL_URL+=("$u"); SEL_NAME+=("$(host_of "$u")"); }; done
+      for m in ${MAN[@]+"${MAN[@]}"}; do
+        [ -n "$m" ] || continue
+        case "$m" in *[!0-9]*) ;; *) [ -n "$KH" ] && m="$KH:$m" ;; esac
+        u=$(normalize "$m"); SEL_URL+=("$u"); SEL_NAME+=("$(host_of "$u")")
+      done
     else
       SEL_URL+=("$(normalize "${ADDRS[$((p - 1))]}")"); SEL_NAME+=("$(name_of "${LABELS[$((p - 1))]}" "${ADDRS[$((p - 1))]}")")
     fi
