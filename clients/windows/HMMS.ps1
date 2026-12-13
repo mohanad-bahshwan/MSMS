@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.10.1"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.10.2"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1035,16 +1035,12 @@ function Mem-Color($b) {
 }
 function Mem-Word($b) { return [string]$MEM_WORD[(Mem-Kind $b)] }
 function New-MemWord($word, $fg) {
-    # the word inside a piece of the bar: shown only when it fits, so text never resizes anything
+    # the word inside a piece of the bar: always shown, cut short with "..." when the piece is narrow
+    # (the piece has a fixed size and clips, so text never resizes anything)
     $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $word; $t.FontFamily = $FONT; $t.FontSize = 8.5; $t.FontWeight = "Bold"
     $t.Foreground = B $fg; $t.HorizontalAlignment = "Center"; $t.VerticalAlignment = "Center"; $t.IsHitTestVisible = $false
-    $t.TextWrapping = "NoWrap"; $t.Visibility = "Hidden"
-    $t.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+    $t.TextWrapping = "NoWrap"; $t.TextTrimming = "CharacterEllipsis"; $t.Margin = "2,0,3,0"
     return $t
-}
-function Fit-MemWord($grid, $t) {
-    if ($t -eq $null) { return }
-    if ($grid.ActualWidth -ge $t.DesiredSize.Width + 8) { $t.Visibility = "Visible" } else { $t.Visibility = "Hidden" }
 }
 function Mem-Label($p) {
     $n = [string]$p.name
@@ -1112,9 +1108,8 @@ function New-MemSeg($poolId, $b) {
     if ($wd) {
         $hx = (Mem-Color $b).TrimStart("#"); $rr = [Convert]::ToInt32($hx.Substring(0, 2), 16); $gg = [Convert]::ToInt32($hx.Substring(2, 2), 16); $bb = [Convert]::ToInt32($hx.Substring(4, 2), 16)
         $fg = "#F2FFFFFF"; if ((0.299 * $rr + 0.587 * $gg + 0.114 * $bb) / 255 -gt 0.62) { $fg = "#D9141418" }
-        $lw = New-MemWord $wd $fg; $lw.Margin = "0,0,1,0"
+        $lw = New-MemWord $wd $fg
         $g.Children.Add($lw) | Out-Null; $g.Tag.word = $lw
-        $g.Add_SizeChanged({ param($sn, $e) Fit-MemWord $sn $sn.Tag.word })
     }
     $g.Add_MouseEnter({ param($sn, $e) Show-MemInfo $sn.Tag.pool $sn.Tag.key })
     $g.Add_MouseLeave({ param($sn, $e) Hide-MemInfo $sn.Tag.pool })
@@ -1205,7 +1200,6 @@ function Render-Memory {
             $f = New-Object System.Windows.Controls.Grid; $f.Height = 14; $f.Background = B "#01FFFFFF"; $f.ClipToBounds = $true
             $fw = New-MemWord $MEM_WORD["free"] "#59FFFFFF"; $f.Children.Add($fw) | Out-Null
             $f.Tag = @{ pool = $p.id; word = $fw }
-            $f.Add_SizeChanged({ param($sn, $e) Fit-MemWord $sn $sn.Tag.word })
             $f.Add_MouseEnter({ param($sn, $e) Show-MemInfo $sn.Tag.pool "<free>" })
             $f.Add_MouseLeave({ param($sn, $e) Hide-MemInfo $sn.Tag.pool })
             $ui.free = $f

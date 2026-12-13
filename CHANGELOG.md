@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.2
+
+- **The word inside the memory bar always shows.** On Windows it stayed hidden; now every piece shows its word (SYSTEM, MODEL, CONTEXT, ...), cut short with "…" when the piece is narrow.
+
 ## 1.10.1
 
 - **Update the server without reinstalling.** One line replaces the helper (and the MLX wrapper) and restarts them, keeping every setting: `curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash -s -- --update`. The MLX server only restarts if its wrapper changed.
