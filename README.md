@@ -60,7 +60,14 @@ Linux (terminal):
 curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash
 ```
 
-The installer finds **every** model server address in Hermes's settings (main model, custom providers, fallbacks, ...), checks which ones already answer, and shows a numbered list: pick one, or choose the last option to type an address yourself. Then it installs and starts the widget. **Run the same line again any time to update** to the latest version or to change your answers. These links always point to the newest release.
+The installer finds **every** model server address in Hermes's settings (main model, custom providers, fallbacks, ...), checks which ones already answer, and shows a numbered list. Then it installs and starts the widget.
+
+**Picking servers:**
+- **One server:** type its number, e.g. `2`.
+- **Several servers:** type the numbers separated by commas: `1,3` means servers 1 and 3; `1,2,3,4` means servers 1, 2, 3 and 4. Each server gets its own pill, stacked one under the other and labelled with its name (e.g. **llama.cpp · RTX**).
+- **An address that isn't listed:** choose the last number, *Enter an address manually*. You can type several there too, separated by commas.
+
+Run the line again to add or remove servers: Enter keeps the ones you picked last time. **Run the same line again any time to update** to the latest version or to change your answers. These links always point to the newest release.
 
 Details for each step are in [Install](#install) below.
 
@@ -131,7 +138,7 @@ curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/
 
 The installer:
 
-1. Reads Hermes's settings (`config.yaml` and `.env`) and lists **every** model server address in them, by name (e.g. `1) Venus`, `2) RTX`), each marked "HMMS ready" or "no HMMS helper answering yet". Pick a number, or the last option to type an address manually. Cloud APIs (OpenRouter, OpenAI, ...) are left out.
+1. Reads Hermes's settings (`config.yaml` and `.env`) and lists **every** model server address in them, by name (e.g. `1) Venus`, `2) RTX`), each marked "HMMS ready" or "no HMMS helper answering yet". Pick a number, several numbers separated by commas (`1,3`) for one pill per server, or the last option to type an address manually. Cloud APIs (OpenRouter, OpenAI, ...) are left out.
 2. Checks the helper answers and lists your models.
 3. Asks whether to **show the widget only while Hermes runs** (default yes), and whether Hermes's always-on **gateway** counts as "running" (default no, so only the Hermes CLI or app you open counts).
 4. Installs the widget, sets it to start at login, and starts it.

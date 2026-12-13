@@ -66,8 +66,14 @@ if ($hermesHome) {
     $hfiles += (Join-Path $hermesHome "config.yaml")
     if (Test-Path (Join-Path $hermesHome ".env")) { $hfiles += (Join-Path $hermesHome ".env") }
 }
-$lastServer = $null
-if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json; if ($old.server) { $lastServer = [string]$old.server } } catch {} }
+$lastServer = @()
+if (Test-Path $cfgPath) {
+    try {
+        $old = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        if ($old.servers) { foreach ($e in @($old.servers)) { if ($e -is [string]) { $lastServer += $e } elseif ($e.url) { $lastServer += [string]$e.url } } }
+        if ($lastServer.Count -eq 0 -and $old.server) { $lastServer = @([string]$old.server) }
+    } catch {}
+}
 
 # Every model server address in Hermes's settings (plus the last install), each checked for the HMMS helper.
 function Get-Servers($files, $last) {
@@ -142,13 +148,15 @@ function Get-Servers($files, $last) {
         }
     }
     $cands = New-Object System.Collections.ArrayList
-    if ($last) {
-        $lu = $last; if ($lu -notmatch '://') { $lu = "http://$lu" }
+    foreach ($one in @($last)) {
+        if (-not $one) { continue }
+        $lu = $one; if ($lu -notmatch '://') { $lu = "http://$lu" }
         $m = [regex]::Match($lu, $urlRe)
         if ($m.Success) {
-            $k = $m.Groups[1].Value.ToLower(); $labels = @("your last install")
+            $k = $m.Groups[1].Value.ToLower(); $labels = @()
             if ($found.Contains($k)) { $labels += $found[$k].labels; $found.Remove($k) }
-            [void]$cands.Add([pscustomobject]@{ addr = $last; labels = ($labels -join ", "); ok = $false; note = "" })
+            $labels += "your last install"
+            [void]$cands.Add([pscustomobject]@{ addr = $one; labels = ($labels -join ", "); ok = $false; note = "" })
         }
     }
     foreach ($e in $found.Values) { [void]$cands.Add([pscustomobject]@{ addr = "http://$($e.host):8090"; labels = (($e.labels) -join ", "); ok = $false; note = "" }) }
@@ -174,18 +182,30 @@ function Get-Servers($files, $last) {
     return $cands.ToArray()
 }
 
-# ---- pick the server, then check it answers ----
+# ---- pick the server(s), then check they answer ----
+function Host-Of($u) { return (($u -replace '^[a-z]+://', '') -split '[:/]')[0] }
+function Name-Of($label, $addr) {
+    $n = ($label -split ',')[0]; $n = ($n -split ' \(')[0].Trim()
+    if (-not $n -or $n -eq "-" -or $n -eq "your last install") { $n = Host-Of $addr }
+    return $n
+}
 Write-Host ""
 Write-Host "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
 while ($true) {
     Write-Host "  Checking the model servers in your Hermes settings..."
     $cands = @(Get-Servers $hfiles $lastServer)
-    $in = $null
+    $picks = @()
+    $n = $cands.Count + 1
     if ($cands.Count) {
-        $n = $cands.Count + 1; $def = 1
-        for ($i = $cands.Count - 1; $i -ge 0; $i--) { if ($cands[$i].ok) { $def = $i + 1 } }
+        $def = ""; $lastPicks = @()
+        for ($i = 0; $i -lt $cands.Count; $i++) {
+            if ($cands[$i].labels -like "*your last install*") { $lastPicks += ($i + 1) }
+            if (-not $def -and $cands[$i].ok) { $def = "$($i + 1)" }
+        }
+        if ($lastPicks.Count) { $def = $lastPicks -join "," }
+        if (-not $def) { $def = "1" }
         Write-Host ""
-        Write-Host "  Which model server should the widget show?"
+        Write-Host "  Which model server(s) should the widget show?"
         for ($i = 0; $i -lt $cands.Count; $i++) {
             $c = $cands[$i]
             Write-Host ("    {0}) " -f ($i + 1)) -NoNewline
@@ -194,29 +214,65 @@ while ($true) {
             Write-Host $c.note -ForegroundColor $(if ($c.ok) { "Green" } else { "Yellow" })
         }
         Write-Host "    $n) Enter an address manually"
-        $choice = Ask "  Choose 1-$n" "$def"
-        $num = 0
-        if (-not [int]::TryParse($choice, [ref]$num) -or $num -lt 1 -or $num -gt $n) { Write-Host "  Type a number from 1 to $n." -ForegroundColor Yellow; continue }
-        if ($num -lt $n) { $in = $cands[$num - 1].addr }
+        Write-Host ""
+        Write-Host "  Type ONE number for one server, or SEVERAL numbers separated by commas for several:"
+        Write-Host "    1,3      = servers 1 and 3"
+        Write-Host "    1,2,3,4  = servers 1, 2, 3 and 4"
+        Write-Host "  Each server gets its own pill, stacked one under the other."
+        $choice = Ask "  Your choice" $def
+        $bad = $false
+        foreach ($p in (($choice -replace '[\s]', '') -replace ';', ',') -split ',') {
+            if (-not $p) { continue }
+            $num = 0
+            if (-not [int]::TryParse($p, [ref]$num) -or $num -lt 1 -or $num -gt $n) { $bad = $true; break }
+            if ($picks -notcontains $num) { $picks += $num }
+        }
+        if ($bad -or $picks.Count -eq 0) { Write-Host "  Type numbers from 1 to $n, separated by commas (for example 1,3)." -ForegroundColor Yellow; continue }
     } else {
         Write-Host "  No model server addresses were found in Hermes's settings."
+        $picks = @($n)
     }
-    if (-not $in) {
-        $in = Read-Host "  Type the helper address (for example: http://my-mac.local:8090 or 192.168.1.20)"
-        if ([string]::IsNullOrWhiteSpace($in)) { continue }
+    $sel = New-Object System.Collections.ArrayList
+    foreach ($p in $picks) {
+        if ($p -eq $n) {
+            $typed = Read-Host "  Type the helper address, or several separated by commas (for example: 192.168.1.20, my-pc.local:8090)"
+            foreach ($t in ("$typed" -split ',')) {
+                $t = $t.Trim(); if (-not $t) { continue }
+                $u = Normalize $t; [void]$sel.Add([pscustomobject]@{ url = $u; name = (Host-Of $u) })
+            }
+        } else {
+            $c = $cands[$p - 1]
+            [void]$sel.Add([pscustomobject]@{ url = (Normalize $c.addr); name = (Name-Of $c.labels $c.addr) })
+        }
     }
-    $server = Normalize $in
-    try {
-        $st = Invoke-RestMethod "$server/status" -TimeoutSec 6
-        $names = ($st.models | ForEach-Object { if ($_.short) { $_.short } else { $_.name } }) -join ", "
-        Write-Host "  Connected: $(if ($st.engine) { $st.engine } else { "MLX" }) is $($st.server); models: $names" -ForegroundColor Green
-        break
-    } catch {
-        Write-Host "  Can't reach $server/status ($($_.Exception.Message))" -ForegroundColor Yellow
+    if ($sel.Count -eq 0) { continue }
+    $okList = New-Object System.Collections.ArrayList; $missList = New-Object System.Collections.ArrayList
+    foreach ($e in $sel) {
+        try {
+            $st = Invoke-RestMethod "$($e.url)/status" -TimeoutSec 6
+            $names = ($st.models | ForEach-Object { if ($_.short) { $_.short } else { $_.name } }) -join ", "
+            Write-Host "  Connected to $($e.name) ($($e.url)): $(if ($st.engine) { $st.engine } else { "MLX" }) is $($st.server); models: $names" -ForegroundColor Green
+            [void]$okList.Add($e)
+        } catch {
+            Write-Host "  Can't reach $($e.name) ($($e.url)/status)" -ForegroundColor Yellow
+            [void]$missList.Add($e)
+        }
+    }
+    if ($missList.Count) {
         Write-Host "  Install the HMMS server part on that machine first: https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
-        if (-not (YesNo "  Pick a different one?" $true)) { break }
+        if (YesNo "  Keep the one(s) that didn't answer anyway? (their pill shows 'unreachable' until the helper is installed)" $false) {
+            foreach ($e in $missList) { [void]$okList.Add($e) }
+        }
     }
+    if ($okList.Count -eq 0) {
+        if (YesNo "  Pick again?" $true) { continue }
+        $okList = $sel
+    }
+    break
 }
+$chosen = @($okList)
+$server = $chosen[0].url
+if ($chosen.Count -eq 1) { $chosen[0].name = "" }   # one server: the pill shows just the engine, as before
 
 # ---- follow Hermes? ----
 $follow = $false; $gateway = $false
@@ -239,7 +295,12 @@ Invoke-WebRequest -UseBasicParsing "$RAW/clients/windows/HMMS.ps1" -OutFile (Joi
 $cfg = @{}
 if (Test-Path $cfgPath) { try { (Get-Content $cfgPath -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $cfg[$_.Name] = $_.Value } } catch {} }
 $cfg.server = $server; $cfg.follow_hermes = $follow; $cfg.hermes_gateway = $gateway
-$cfg | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8
+$cfg.servers = @($chosen | ForEach-Object { [ordered]@{ url = $_.url; name = $_.name } })
+$cfg | ConvertTo-Json -Depth 4 | Set-Content -Path $cfgPath -Encoding UTF8
+# drop pill positions of servers no longer listed
+Get-ChildItem $cfgDir -Filter "config-slot*.json" -ErrorAction SilentlyContinue | ForEach-Object {
+    $k = 0; if ([int]::TryParse(($_.BaseName -replace '^config-slot', ''), [ref]$k) -and $k -ge $chosen.Count) { Remove-Item $_.FullName -Force }
+}
 
 $arg = "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dir\HMMS.ps1`""
 $sh  = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)

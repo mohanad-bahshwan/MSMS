@@ -62,7 +62,11 @@ done
 command -v hermes >/dev/null && HERMES_FOUND=y
 OLD=""
 if [ -f "$CFG" ]; then
-  OLD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("server") or "")' "$CFG" 2>/dev/null || true)
+  OLD=$(python3 -c '
+import json, sys
+c = json.load(open(sys.argv[1]))
+s = [e.get("url") if isinstance(e, dict) else e for e in (c.get("servers") or [])] or [c.get("server")]
+print("|".join(x for x in s if x))' "$CFG" 2>/dev/null || true)
 fi
 
 normalize() {
@@ -153,12 +157,12 @@ for path in files:
                 label += " (" + model.rsplit("/", 1)[-1] + ")"
             add(u.group(2), label)
 cands = []
-if last:
-    m = URL.match(last if "://" in last else "http://" + last)
+for one in [x for x in last.split("|") if x]:
+    m = URL.match(one if "://" in one else "http://" + one)
     if m:
         h = m.group(2).lower()
         e = found.pop(h, None)
-        cands.append({"addr": last, "labels": ["your last install"] + (e["labels"] if e else [])})
+        cands.append({"addr": one, "labels": (e["labels"] if e else []) + ["your last install"]})
 for h, e in found.items():
     cands.append({"addr": "http://%s:8090" % e["host"], "labels": e["labels"]})
 def probe(c):
@@ -179,49 +183,91 @@ for c in cands:
     print("%s\t%s\t%s\t%s" % (c["addr"], ", ".join(c["labels"]) or "-", "1" if c["ok"] else "0", c["note"]))
 PYSCAN
 
-# ---- pick the server and check it answers ----
+# ---- pick the server(s) and check they answer ----
+host_of() { printf '%s' "$1" | sed -E 's#^[a-z]+://##; s#[:/].*$##'; }
+name_of() {   # "Venus (gemma), your last install" -> "Venus"
+  local n="${1%%,*}"; n="${n%% (*}"
+  case "$n" in ""|-|"your last install") n=$(host_of "$2") ;; esac
+  printf '%s' "$n"
+}
 say ""
 say "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
 say "  Checking the model servers in your Hermes settings..."
 while true; do
-  ADDRS=(); LINES=(); DEF=""
+  ADDRS=(); LABELS=(); LINES=(); DEF=""; LASTP=""
   while IFS=$'\t' read -r a l ok note; do
     [ -n "$a" ] || continue
-    ADDRS+=("$a")
+    ADDRS+=("$a"); LABELS+=("$l")
+    case "$l" in *"your last install"*) LASTP="${LASTP:+$LASTP,}${#ADDRS[@]}" ;; esac
     if [ "$ok" = 1 ]; then LINES+=("\033[1m$l\033[0m  -  $a  -  \033[32m$note\033[0m"); [ -z "$DEF" ] && DEF=${#ADDRS[@]}
     else LINES+=("\033[1m$l\033[0m  -  $a  -  \033[33m$note\033[0m"); fi
   done < <(python3 -I -c "$SCAN" "$OLD" "${HFILES[@]}" 2>/dev/null || true)
   N=$(( ${#ADDRS[@]} + 1 ))
-  IN=""
+  SEL_URL=(); SEL_NAME=()
   if [ ${#ADDRS[@]} -gt 0 ]; then
     say ""
-    say "  Which model server should the widget show?"
+    say "  Which model server(s) should the widget show?"
     for i in "${!LINES[@]}"; do say "    $((i + 1))) ${LINES[$i]}"; done
     say "    $N) Enter an address manually"
-    C=$(ask "  Choose 1-$N" "${DEF:-1}")
-    case "$C" in
-      ''|*[!0-9]*) say "  Type a number from 1 to $N."; continue ;;
-    esac
-    if [ "$C" -ge 1 ] && [ "$C" -lt "$N" ]; then IN="${ADDRS[$((C - 1))]}"
-    elif [ "$C" -ne "$N" ]; then say "  Type a number from 1 to $N."; continue; fi
+    say ""
+    say "  Type ONE number for one server, or SEVERAL numbers separated by commas for several:"
+    say "    1,3      = servers 1 and 3"
+    say "    1,2,3,4  = servers 1, 2, 3 and 4"
+    say "  Each server gets its own pill, stacked one under the other."
+    C=$(ask "  Your choice" "${LASTP:-${DEF:-1}}")
+    C=$(printf '%s' "$C" | tr -d ' ' | tr ';' ',')
+    BAD=n; PICKS=(); SEEN=","
+    IFS=',' read -r -a RAWP <<< "$C"
+    for p in "${RAWP[@]}"; do
+      [ -n "$p" ] || continue
+      case "$p" in *[!0-9]*) BAD=y; break ;; esac
+      if [ "$p" -lt 1 ] || [ "$p" -gt "$N" ]; then BAD=y; break; fi
+      case "$SEEN" in *",$p,"*) continue ;; esac
+      SEEN="$SEEN$p,"; PICKS+=("$p")
+    done
+    if [ "$BAD" = y ] || [ ${#PICKS[@]} -eq 0 ]; then say "  \033[33mType numbers from 1 to $N, separated by commas (for example 1,3).\033[0m"; continue; fi
   else
     say "  No model server addresses were found in Hermes's settings."
+    PICKS=("$N")
   fi
-  if [ -z "$IN" ]; then
-    printf '  Type the helper address (for example: http://my-mac.local:8090 or 192.168.1.20): ' > "$TTY"
-    read -r IN < "$TTY" || IN=""
-    if [ -z "$IN" ]; then continue; fi
+  for p in "${PICKS[@]}"; do
+    if [ "$p" -eq "$N" ]; then
+      printf '  Type the helper address, or several separated by commas (for example: 192.168.1.20, my-pc.local:8090): ' > "$TTY"
+      read -r IN < "$TTY" || IN=""
+      IFS=',' read -r -a MAN <<< "$(printf '%s' "$IN" | tr -d ' ')"
+      for m in "${MAN[@]}"; do [ -n "$m" ] && { u=$(normalize "$m"); SEL_URL+=("$u"); SEL_NAME+=("$(host_of "$u")"); }; done
+    else
+      SEL_URL+=("$(normalize "${ADDRS[$((p - 1))]}")"); SEL_NAME+=("$(name_of "${LABELS[$((p - 1))]}" "${ADDRS[$((p - 1))]}")")
+    fi
+  done
+  [ ${#SEL_URL[@]} -gt 0 ] || continue
+  # check each one answers
+  OK_URL=(); OK_NAME=(); MISS_URL=(); MISS_NAME=()
+  for i in "${!SEL_URL[@]}"; do
+    u="${SEL_URL[$i]}"
+    if OUT=$(curl -fsS -m 6 "$u/status" 2>/dev/null); then
+      SUMMARY=$(printf '%s' "$OUT" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("engine", "MLX")+" is "+d["server"]+", models: "+", ".join(m.get("short") or m["name"] for m in d["models"]))' 2>/dev/null || echo "connected")
+      say "  \033[32mConnected to ${SEL_NAME[$i]} ($u): $SUMMARY\033[0m"
+      OK_URL+=("$u"); OK_NAME+=("${SEL_NAME[$i]}")
+    else
+      say "  \033[33mCan't reach ${SEL_NAME[$i]} ($u/status)\033[0m"
+      MISS_URL+=("$u"); MISS_NAME+=("${SEL_NAME[$i]}")
+    fi
+  done
+  if [ ${#MISS_URL[@]} -gt 0 ]; then
+    say "  Install the HMMS server part on that machine first: https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
+    if yesno "  Keep the one(s) that didn't answer anyway? (their pill shows 'unreachable' until the helper is installed)" n; then
+      OK_URL+=("${MISS_URL[@]}"); OK_NAME+=("${MISS_NAME[@]}")
+    fi
   fi
-  SERVER=$(normalize "$IN")
-  if OUT=$(curl -fsS -m 6 "$SERVER/status" 2>/dev/null); then
-    SUMMARY=$(printf '%s' "$OUT" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("engine", "MLX")+" is "+d["server"]+", models: "+", ".join(m.get("short") or m["name"] for m in d["models"]))' 2>/dev/null || echo "connected")
-    say "  \033[32mConnected: $SUMMARY\033[0m"
-    break
+  if [ ${#OK_URL[@]} -eq 0 ]; then
+    yesno "  Pick again?" y && continue
+    OK_URL=("${SEL_URL[@]}"); OK_NAME=("${SEL_NAME[@]}")
   fi
-  say "  \033[33mCan't reach $SERVER/status\033[0m"
-  say "  Install the HMMS server part on that machine first: https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
-  yesno "  Pick a different one?" y || break
+  break
 done
+SERVER="${OK_URL[0]}"
+if [ ${#OK_URL[@]} -eq 1 ]; then OK_NAME=(""); fi   # one server: the pill shows just the engine, as before
 
 # ---- follow Hermes? ----
 FOLLOW=false; GATEWAY=false
@@ -241,16 +287,25 @@ mkdir -p "$DIR" "$(dirname "$APP")" "$(dirname "$AUTO")" "$(dirname "$CFG")"
 stop_running; remove_legacy
 curl -fsSL "$RAW/clients/linux/hmms.py" -o "$DIR/hmms.py"
 chmod +x "$DIR/hmms.py"
-python3 - "$CFG" "$SERVER" "$FOLLOW" "$GATEWAY" <<'PY'
+SRVARGS=(); for i in "${!OK_URL[@]}"; do SRVARGS+=("${OK_URL[$i]}" "${OK_NAME[$i]:-}"); done
+python3 - "$CFG" "$FOLLOW" "$GATEWAY" "${SRVARGS[@]}" <<'PY'
 import json, sys
-path, server, follow, gateway = sys.argv[1:]
+path, follow, gateway = sys.argv[1:4]
+pairs = sys.argv[4:]
+servers = [{"url": pairs[i], "name": pairs[i + 1]} for i in range(0, len(pairs), 2)]
 try:
     cfg = json.load(open(path))
 except Exception:
     cfg = {}
-cfg.update(server=server, follow_hermes=(follow == "true"), hermes_gateway=(gateway == "true"))
+cfg.update(server=servers[0]["url"], servers=servers, follow_hermes=(follow == "true"), hermes_gateway=(gateway == "true"))
 json.dump(cfg, open(path, "w"), indent=1)
 PY
+# drop pill positions of servers no longer listed
+for f in "$(dirname "$CFG")"/config-slot*.json; do
+  [ -e "$f" ] || continue
+  n=$(basename "$f" .json); n=${n#config-slot}
+  [ "$n" -ge ${#OK_URL[@]} ] 2>/dev/null && rm -f "$f"
+done
 
 for f in "$APP" "$AUTO"; do
   cat > "$f" <<EOF

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- **Several servers at once.** In the widget installers (Windows and Linux), type several numbers separated by commas, e.g. `1,3` or `1,2,3,4`. Each server gets its own pill, stacked under the first and labelled with its name (**llama.cpp · RTX**), with its own load/offload, power menu, position and hide arrow. Manual entry takes several comma-separated addresses too. Config: `"servers": [{"url": ..., "name": ...}]` (the old `"server"` key still works).
+- Re-running the installer pre-selects every server you picked last time.
+
 ## 1.3.0
 
 - **Pick from every server Hermes knows.** The widget installers (Windows and Linux) now read *all* model server addresses in Hermes's settings (main model, custom providers, fallback and auxiliary models, `.env` base URLs), name each one, check which already has the HMMS helper, and show them as numbered options with "Enter an address manually" last. Before, only the first address was suggested.

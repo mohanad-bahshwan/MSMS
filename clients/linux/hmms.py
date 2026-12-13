@@ -22,6 +22,26 @@ M = 16            # transparent margin around the pill, room for its glow
 TAB_W, TAB_H = 26, 46
 CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "hmms")
 CFG_PATH = os.path.join(CFG_DIR, "config.json")
+# Several model servers: config "servers": [{"url": ..., "name": ...}, ...]. The first runs in this process,
+# each other one in its own process (--slot N) with its own pill, stacked below the first.
+SLOT = 0
+STATE_KEYS = ("hidden", "x", "y", "collapsed")
+
+
+def servers_of(cfg):
+    out = []
+    for e in cfg.get("servers") or []:
+        if isinstance(e, str):
+            e = {"url": e}
+        if isinstance(e, dict) and e.get("url"):
+            out.append({"url": str(e["url"]).rstrip("/"), "name": str(e.get("name") or "")})
+    if not out and cfg.get("server"):
+        out.append({"url": str(cfg["server"]).rstrip("/"), "name": ""})
+    return out
+
+
+def slot_path():
+    return CFG_PATH if SLOT == 0 else os.path.join(CFG_DIR, "config-slot%d.json" % SLOT)
 
 def hexc(h, a=1.0):
     h = h.lstrip("#")
@@ -224,6 +244,15 @@ class Widget:
                 self.cfg.update(json.load(f))
         except Exception:
             pass
+        if SLOT:
+            self.cfg.update({"hidden": [], "x": None, "y": None, "collapsed": False})
+            try:
+                with open(slot_path()) as f:
+                    self.cfg.update({k: v for k, v in json.load(f).items() if k in STATE_KEYS})
+            except Exception:
+                pass
+        srv = servers_of(self.cfg)
+        self.name = srv[SLOT]["name"] if SLOT < len(srv) else ""   # shown next to the engine when there are several servers
         self.last, self.fails, self.chips, self.order = None, 0, {}, None
         self.any_loading = self.any_reading = False
         self.rev_bucket, self.lock_t, self.pill_phase = 0, None, 0.0
@@ -242,12 +271,16 @@ class Widget:
     def save(self):
         try:
             os.makedirs(CFG_DIR, exist_ok=True)
-            with open(CFG_PATH, "w") as f:
-                json.dump(self.cfg, f)
+            data = self.cfg if SLOT == 0 else {k: self.cfg.get(k) for k in STATE_KEYS}
+            with open(slot_path(), "w") as f:
+                json.dump(data, f)
         except Exception:
             pass
 
     # ----- status from the MLX server -----
+    def label(self):
+        return f"{self.engine} · {self.name}" if self.name else self.engine
+
     def on_status(self, s, now):
         if s is None:
             self.fails += 1
@@ -262,7 +295,7 @@ class Widget:
         if order != self.order:
             self.order, old, self.chips = order, self.chips, {}
             if s is None:
-                self.chips["<offline>"] = Chip({"id": "<offline>", "name": f"{self.engine} unreachable", "state": "unknown"})
+                self.chips["<offline>"] = Chip({"id": "<offline>", "name": f"{self.label()} unreachable", "state": "unknown"})
             elif not models:
                 self.chips["<empty>"] = Chip({"id": "<empty>", "name": "No models shown", "state": "unknown"})
             else:
@@ -352,7 +385,7 @@ class Widget:
         """Positions inside the pill (origin = pill top-left). Returns (pill_w, items)."""
         items, x = [], 6
         badge, bcol, badge_col = self.brand()
-        bw = 10 + self.text.width(cr, f"{self.engine}", 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
+        bw = 10 + self.text.width(cr, self.label(), 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
         items.append(("brand", None, x, bw)); x += bw
         items.append(("div", None, x + 2, 1)); x += 9
         for c in self.chips.values():
@@ -410,9 +443,9 @@ class Widget:
             x = x0 + ix
             if kind == "brand":
                 badge, bcol, badge_col = self.brand()
-                self.text.draw(cr, f"{self.engine}", x + 10, cy, 10.5, "bold", bcol)
+                self.text.draw(cr, self.label(), x + 10, cy, 10.5, "bold", bcol)
                 if badge:
-                    self.text.draw(cr, badge, x + 15 + self.text.width(cr, f"{self.engine}", 10.5, "bold"), cy, 10, "semibold", badge_col)
+                    self.text.draw(cr, badge, x + 15 + self.text.width(cr, self.label(), 10.5, "bold"), cy, 10, "semibold", badge_col)
                 self.regions.append(("brand", None, x, y0, iw, 40))
             elif kind == "div":
                 cr.set_source_rgba(1, 1, 1, 0.12); cr.rectangle(x, y0 + 8, 1, 24); cr.fill()
@@ -610,7 +643,9 @@ class Shell:
         self.Gtk, self.Gdk, self.GLib = Gtk, Gdk, GLib
         self.w = Widget()
         global BASE
-        BASE = (os.environ.get("HMMS_URL") or self.w.cfg.get("server") or DEFAULT_BASE).rstrip("/")
+        srv = servers_of(self.w.cfg)
+        BASE = (os.environ.get("HMMS_URL") if SLOT == 0 else None) or (srv[SLOT]["url"] if SLOT < len(srv) else DEFAULT_BASE)
+        BASE = BASE.rstrip("/")
         self.follow = bool(self.w.cfg.get("follow_hermes"))
         self.visible = not self.follow
         self.fade = None
@@ -668,7 +703,7 @@ class Shell:
     def home(self, W):
         x, y, w, h = self.workarea()
         hx = self.w.cfg["x"] if self.w.cfg.get("x") is not None else x + (w - W) / 2
-        hy = self.w.cfg["y"] if self.w.cfg.get("y") is not None else y - M + 4
+        hy = self.w.cfg["y"] if self.w.cfg.get("y") is not None else y - M + 4 + SLOT * 54   # stacked, one per server
         return hx, hy
 
     def place(self, initial=False):
@@ -1049,6 +1084,9 @@ def render_test(path):
            "state": "dead", "progress": None, "size_gb": 3.4, "fits": True}]
     frames.append(frame("llama.cpp (router mode: several models live at once)",
                         dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
+    w.name = "RTX"; w.order = None
+    frames.append(frame("several servers (1,2): each gets its own pill, named", dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
+    w.name = ""; w.order = None
     st = copy.deepcopy(base); st[0]["state"] = "dead"
     frames.append(frame("MLX stopped", dict(status(st, server="stopped"), engine="MLX")))
     w.order = None
@@ -1076,4 +1114,17 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--render-test":
         render_test(sys.argv[2])
     else:
+        if "--slot" in sys.argv:
+            SLOT = int(sys.argv[sys.argv.index("--slot") + 1])
+        else:
+            try:
+                with open(CFG_PATH) as f:
+                    n = len(servers_of(json.load(f)))
+            except Exception:
+                n = 1
+            import subprocess
+            for i in range(1, n):
+                subprocess.Popen([sys.executable, os.path.abspath(__file__), "--slot", str(i)],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
         Shell().run()

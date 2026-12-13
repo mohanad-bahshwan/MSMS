@@ -8,7 +8,7 @@
 #   Follows Hermes: the pill appears while Hermes (CLI or desktop app) runs and disappears when it stops
 #   [ACTIVITY] live model reading the prompt (mint sweep + %) / writing the reply (green shimmer + tokens/s)
 
-param([string]$Base = "", [double]$PollSeconds = 1)
+param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Net.Http
@@ -30,8 +30,52 @@ if (Test-Path $cfgPath) {
         if ($j.hermes_gateway) { $script:cfg.hermes_gateway = $true }
     } catch {}
 }
-if (-not $Base) { $Base = $script:cfg.server.TrimEnd("/") }
-function Save-Config { $script:cfg | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8 }
+# Several model servers: config "servers": [{url, name}, ...]. The first runs in this process, each other one
+# in its own process (-Slot N) with its own pill, stacked below the first.
+$script:servers = @()
+if ($j -and $j.servers) {
+    foreach ($e in @($j.servers)) {
+        if ($e -is [string]) { $script:servers += [pscustomobject]@{ url = $e; name = "" } }
+        elseif ($e.url) { $script:servers += [pscustomobject]@{ url = [string]$e.url; name = [string]$e.name } }
+    }
+    $script:cfg.servers = @($j.servers)
+}
+if ($script:servers.Count -eq 0) { $script:servers = @([pscustomobject]@{ url = $script:cfg.server; name = "" }) }
+if ($Slot -lt 0) {
+    $Slot = 0
+    for ($i = 1; $i -lt $script:servers.Count; $i++) {
+        Start-Process -WindowStyle Hidden -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList @(
+            "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Slot", "$i")
+    }
+}
+$script:srvName = ""
+if ($Slot -lt $script:servers.Count) {
+    if (-not $Base) { $Base = $script:servers[$Slot].url }
+    $script:srvName = $script:servers[$Slot].name
+}
+if (-not $Base) { $Base = $script:cfg.server }
+$Base = $Base.TrimEnd("/")
+$slotPath = $cfgPath
+if ($Slot -gt 0) {      # this pill's own position, hidden models and arrow state
+    $slotPath = Join-Path $cfgDir "config-slot$Slot.json"
+    $script:cfg.hidden = @(); $script:cfg.left = $null; $script:cfg.top = $null; $script:cfg.collapsed = $false
+    if (Test-Path $slotPath) {
+        try {
+            $sj = Get-Content $slotPath -Raw | ConvertFrom-Json
+            if ($sj.hidden) { $script:cfg.hidden = @($sj.hidden) }
+            $script:cfg.left = $sj.left; $script:cfg.top = $sj.top
+            if ($sj.collapsed) { $script:cfg.collapsed = $true }
+        } catch {}
+    }
+}
+$script:yoff = 54 * $Slot
+function Save-Config {
+    if ($Slot -gt 0) {
+        @{ hidden = $script:cfg.hidden; left = $script:cfg.left; top = $script:cfg.top; collapsed = $script:cfg.collapsed } |
+            ConvertTo-Json | Set-Content -Path $slotPath -Encoding UTF8
+    } else { $script:cfg | ConvertTo-Json -Depth 4 | Set-Content -Path $cfgPath -Encoding UTF8 }
+}
+function Label-Text { if ($script:srvName) { return "$($script:engine) $([char]0x00B7) $($script:srvName)" } else { return $script:engine } }
 
 # ---------- look ----------
 $ICON = "Segoe Fluent Icons, Segoe MDL2 Assets"
@@ -650,13 +694,13 @@ function Place-Window {
     $wa = [System.Windows.SystemParameters]::WorkArea
     if ($script:cfg.collapsed) {
         $Pill.Visibility = "Collapsed"; $Tab.Visibility = "Visible"; $win.UpdateLayout()
-        $win.Top = $wa.Top - 6
+        $win.Top = $wa.Top - 6 + $script:yoff
         if ($script:cfg.top -ne $null) { $win.Top = $script:cfg.top }
         $win.Left = Dock-Left
         return
     }
     if ($script:cfg.left -ne $null -and $script:cfg.top -ne $null) { $win.Left = $script:cfg.left; $win.Top = $script:cfg.top }
-    else { $win.Left = $wa.Left + ($wa.Width - $win.ActualWidth) / 2; $win.Top = $wa.Top - 6 }
+    else { $win.Left = $wa.Left + ($wa.Width - $win.ActualWidth) / 2; $win.Top = $wa.Top - 6 + $script:yoff }
 }
 $win.Add_Loaded({ Place-Window })
 $win.Add_MouseLeftButtonDown({
@@ -736,6 +780,7 @@ $Tab.Add_MouseLeave({ Animate-Color $TabGlyph.Foreground ([System.Windows.Media.
 # ---------- render ----------
 $script:last = $null
 $script:engine = "MLX"
+$BrandText.Text = (Label-Text)
 $script:lastError = $null
 function Render {
     $s = $script:last
@@ -749,7 +794,7 @@ function Render {
         $script:order = $order
         $Chips.Children.Clear(); $script:chipMap = @{}
         if ($s -eq $null) {
-            $c = New-Chip @{ id = "<offline>"; name = "$($script:engine) unreachable"; state = "unknown"; size_gb = 0; fits = $true }
+            $c = New-Chip @{ id = "<offline>"; name = "$(Label-Text) unreachable"; state = "unknown"; size_gb = 0; fits = $true }
             $script:chipMap["<offline>"] = $c; $Chips.Children.Add($c.root) | Out-Null
         } elseif ($models.Count -eq 0) {
             $c = New-Chip @{ id = "<empty>"; name = "No models shown"; state = "unknown"; size_gb = 0; fits = $true }
@@ -825,7 +870,7 @@ $timer.Add_Tick({
         if ($script:pollTask.Status -eq "RanToCompletion") {
             try { $script:last = $script:pollTask.Result | ConvertFrom-Json; $script:fails = 0; $ok = $true } catch {}
             if ($ok -and $script:last.engine -and [string]$script:last.engine -ne $script:engine) {
-                $script:engine = [string]$script:last.engine; $BrandText.Text = $script:engine
+                $script:engine = [string]$script:last.engine; $BrandText.Text = (Label-Text)
             }
         }
         if (-not $ok) { $script:fails++; if ($script:fails -ge 3) { $script:last = $null } }
