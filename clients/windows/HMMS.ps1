@@ -19,8 +19,12 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.11"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.12"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
+# raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
+# main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
+$REPO_REFS = "https://github.com/mohanad-bahshwan/MSMS.git/info/refs?service=git-upload-pack"
+$REPO_AT = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Net.Http
@@ -1784,13 +1788,26 @@ function Update-Newer {
     if (Server-Behind) { return $true }
     try { return ([version]$script:latest -gt [version]$VERSION) } catch { return $false }
 }
+$script:mainSha = $null; $script:updStage = "refs"
 function Update-Tick {
     if ($script:updTask -ne $null -and $script:updTask.IsCompleted) {
+        $done = $true
         if ($script:updTask.Status -eq "RanToCompletion") {
-            $v = "$($script:updTask.Result)".Trim()
-            if ($v -match '^\d+(\.\d+){1,3}$') { $script:latest = $v }
-            $script:updChecked = [DateTime]::Now
-        }
+            if ($script:updStage -eq "refs") {
+                # step 1: which commit is main on? only fetch VERSION again when it moved
+                $mt = [regex]::Match("$($script:updTask.Result)", '([0-9a-f]{40}) refs/heads/main')
+                if ($mt.Success -and $mt.Groups[1].Value -ne $script:mainSha) {
+                    $script:pendingSha = $mt.Groups[1].Value; $script:updStage = "version"; $done = $false
+                    $script:updTask = $httpU.GetStringAsync("$REPO_AT/$($script:pendingSha)/VERSION")
+                } else { $script:updChecked = [DateTime]::Now }
+            } else {
+                # step 2: VERSION at that commit
+                $v = "$($script:updTask.Result)".Trim()
+                if ($v -match '^\d+(\.\d+){1,3}$') { $script:latest = $v; $script:mainSha = $script:pendingSha }
+                $script:updStage = "refs"; $script:updChecked = [DateTime]::Now
+            }
+        } else { $script:updStage = "refs" }
+        if (-not $done) { return }
         $script:updTask = $null
         if (Update-Newer) { $UpdDot.Visibility = "Visible"; $PowerBtn.ToolTip = "Server controls  -  update available (v$($script:latest))" }
         else { $UpdDot.Visibility = "Collapsed"; $PowerBtn.ToolTip = "Server controls" }
@@ -1798,7 +1815,8 @@ function Update-Tick {
     }
     if ($script:updTask -eq $null -and [DateTime]::Now -ge $script:nextUpd) {
         $script:nextUpd = [DateTime]::Now.AddSeconds(10)   # DEVELOPMENT: every 10 s (set back to AddHours(1) when done)
-        $script:updTask = $httpU.GetStringAsync("$REPO_RAW/VERSION?t=$([DateTime]::UtcNow.Ticks)")
+        $script:updStage = "refs"
+        $script:updTask = $httpU.GetStringAsync($REPO_REFS)
     }
 }
 function Do-Update {
@@ -1824,7 +1842,8 @@ function Do-Update {
     }
     $tmp = Join-Path $env:TEMP "HMMS-update.ps1"
     try {
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "$REPO_RAW/clients/windows/HMMS.ps1?t=$([DateTime]::UtcNow.Ticks)" -OutFile $tmp
+        $src = "$REPO_RAW/clients/windows/HMMS.ps1"; if ($script:mainSha) { $src = "$REPO_AT/$($script:mainSha)/clients/windows/HMMS.ps1" }
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 $src -OutFile $tmp
         # only swap in a file that is complete and parses as PowerShell
         $errs = $null
         [void][System.Management.Automation.Language.Parser]::ParseFile($tmp, [ref]$null, [ref]$errs)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.12
+
+- **Updates show up right away.** GitHub's raw file server caches a branch for ~5 minutes, so new versions took that long to appear (and an update could even fetch the old file). The widgets and the helper now ask git which commit `main` is on (never cached) and fetch files at that commit.
+
 ## 1.11.11
 
 - **The light is a fill gauge while revving.** Loading a model or reading the prompt, the model's light is an empty circle filling with blue from the bottom (0%) to the top (100%); when it's done it turns solid green.
