@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.1
+
+- **Words in the memory bar stay full size.** When a piece is too narrow the word is cut short ("CONTE…") instead of shrinking.
+- **A model's pill never grows when it goes live.** The live name is bold; every pill now reserves the bold width, so the green one is exactly the size of the red ones.
+
 ## 1.11.0
 
 - **One click updates the server too.** "Update available" now also shows when the helper on the model machine is older than GitHub, and clicking it updates the helper first (it fetches its own new files, checks them, swaps them in and restarts itself; the model server restarts only if its wrapper changed), then the widget. No more `install.sh --update` by hand. Helpers older than 1.11.0 need that one last time.
