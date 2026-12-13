@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.3
+
+- **Linux widget: drag to move works.** The pill asked the window manager to drag it, which many desktops refuse for dock-type windows, and the "stay centred" timer then pulled it back. The widget now moves its own window while you drag, and remembers where you drop it.
+
 ## 1.4.2
 
 - **Windows widget: no more dark box behind a live LED.** The LED glow used a WPF DropShadowEffect, which on some graphics drivers left a hard-edged dark rectangle behind the green LED (worst after the lock-in flash). The glow is now a soft radial gradient behind the bulb: same look, no effect, no artifact.

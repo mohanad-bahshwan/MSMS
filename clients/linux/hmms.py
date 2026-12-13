@@ -669,6 +669,7 @@ class Shell:
         area.connect("motion-notify-event", self.on_motion)
         area.connect("leave-notify-event", self.on_leave)
         area.connect("button-press-event", self.on_press)
+        area.connect("button-release-event", self.on_release)
         win.connect("configure-event", self.on_configure)
         win.connect("destroy", self.quit)
         win.add(area)
@@ -676,6 +677,7 @@ class Shell:
         self.pos = None
         self.slide = None
         self.dragging = False
+        self.drag = None        # (pointer x, pointer y, window x, window y) at the press; we move the window ourselves
         self.last_t = time.time()
         W, H, _ = self.w.measure()
         win.set_default_size(W, H); win.resize(W, H)
@@ -821,8 +823,13 @@ class Shell:
 
     # ----- input -----
     def on_motion(self, widget, ev):
-        if self.dragging:
-            self.dragging = False
+        if self.drag:
+            px, py, wx, wy = self.drag
+            dx, dy = ev.x_root - px, ev.y_root - py
+            if self.dragging or abs(dx) + abs(dy) > 3:
+                self.dragging = True
+                self.move(wx + dx, wy + dy)
+            return True
         r = self.w.hit(ev.x, ev.y)
         self.w.hover_region = r
         self.w.set_hover(r[1] if r and r[0] == "chip" else None, time.time())
@@ -856,15 +863,23 @@ class Shell:
         elif kind == "chip":
             self.chip_click(r, ev)
         elif self.w.mode == "pill" and not self.slide:
-            self.dragging = True
-            self.win.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
+            # drag by moving the window ourselves: window managers often refuse begin_move_drag for DOCK windows
+            if self.pos is None:
+                self.pos = tuple(self.win.get_position())
+            self.drag = (ev.x_root, ev.y_root, self.pos[0], self.pos[1])
         return True
 
+    def on_release(self, widget, ev):
+        if ev.button == 1 and self.drag:
+            if self.dragging and self.pos is not None:
+                self.w.cfg["x"], self.w.cfg["y"] = self.pos
+                self.w.save()
+            self.drag = None
+            self.dragging = False
+            return True
+        return False
+
     def on_configure(self, win, ev):
-        if self.dragging and self.pos is not None and (ev.x, ev.y) != self.pos:
-            self.pos = (ev.x, ev.y)
-            self.w.cfg["x"], self.w.cfg["y"] = ev.x, ev.y
-            self.w.save()
         return False
 
     # ----- menus -----
