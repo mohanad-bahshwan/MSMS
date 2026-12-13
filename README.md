@@ -15,6 +15,37 @@ An always-on-top LED pill that shows, live, which of your **MLX** models is read
 
 Runs on **Windows** and **Linux** (the machines where you use Hermes). The server part runs on the **Apple Silicon Mac** with MLX.
 
+## Quick start
+
+**What you need first:**
+1. **An Apple Silicon Mac running MLX** (`mlx-lm`). HMMS shows the models of this Mac.
+2. **A private network between your PC and that Mac**, e.g. [Tailscale](https://tailscale.com) or the same home network.
+3. *(Optional)* **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** on your PC. With it, the pill appears only while Hermes runs; without it, the pill is always shown.
+
+**Step 1: on the Mac running MLX**, once (Terminal):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.sh | bash
+```
+
+**Step 2: on each PC where you chat**, pick yours:
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/windows/install.ps1 | iex
+```
+
+Linux (terminal):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash
+```
+
+The installer suggests your Mac's address (read from Hermes's settings) and asks **"Use this address? (Y/n)"**, then installs and starts the widget. **Run the same line again any time to update** to the latest version or to change your answers. These links always point to the newest release.
+
+Details for each step are in [Install](#install) below.
+
 ---
 
 ## How it works

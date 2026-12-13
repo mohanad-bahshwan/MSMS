@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.0.1
+- README: Quick start at the top with what you need and the one-line install for each system.
 - Installers: the helper address prompt now shows the suggested address and asks "Use this address? (Y/n)", and only asks you to type one if you say no or none was found.
 
 ## 1.0.0
