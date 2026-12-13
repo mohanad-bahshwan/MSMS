@@ -122,7 +122,7 @@ irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.
 - **llama.cpp router mode** (recommended): you pick a folder of `.gguf` files and how many models may be loaded at once. **Hermes must then name the model it wants**: the installer lists the names to put in Hermes's model setting.
 - **Questions:** it lists every address of the machine (Tailscale, LAN, all networks, this machine only) as numbered options, plus "Enter an address manually", then asks for the ports. On Windows, it offers to open those ports in Windows Firewall for your LAN and Tailscale only.
 - **When it's done,** it prints the address to give Hermes, plus the one-line installers for your PCs.
-- **Run it yourself instead:** on Windows, answer **No** to "Let HMMS run llama-server?" and HMMS only watches the server you start. The pill then shows states, but can't load, offload or restart.
+- **Run it yourself instead (scripts, agents, your own launcher):** on Windows, answer **No** to "Let HMMS run llama-server?". HMMS then never starts, stops or restarts llama-server; it only watches the one you start, and asks just where that server answers. The pill shows live / loading / offloaded; in router mode you can still load and offload from the pill (through llama-server's own API). Re-run the installer to switch either way.
 
 ### 2. On each PC where you use Hermes
 

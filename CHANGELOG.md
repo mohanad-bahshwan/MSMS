@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1
+
+- **Windows server installer, watch-only mode fixed.** When you answer **No** to "Let HMMS run llama-server?" (because you or your own scripts/agents start it), the installer no longer asks how llama-server should listen, its port or its options. It asks only where the HMMS helper should listen and finds where your llama-server already answers. The firewall opens only the helper port.
+- **"Let HMMS run llama-server?" is asked on every run**, with your last answer as the default, so you can switch between HMMS-run and watch-only by running the installer again.
+
 ## 1.4.0
 
 - **Several servers at once.** In the widget installers (Windows and Linux), type several numbers separated by commas, e.g. `1,3` or `1,2,3,4`. Each server gets its own pill, stacked under the first and labelled with its name (**llama.cpp · RTX**), with its own load/offload, power menu, position and hide arrow. Manual entry takes several comma-separated addresses too. Config: `"servers": [{"url": ..., "name": ...}]` (the old `"server"` key still works).
