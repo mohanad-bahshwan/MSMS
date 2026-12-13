@@ -26,7 +26,7 @@ fi
 
 say ""
 say "  \033[36mHMMS  -  Hermes MLX Model Status\033[0m"
-say "  Live / loading / offloaded LEDs for the MLX models on your Mac"
+say "  Live / loading / offloaded LEDs for the MLX models on your MLX machine"
 say ""
 
 # ---- dependencies: python3 + GTK 3 bindings + pycairo ----
@@ -75,7 +75,7 @@ normalize() {
 
 # ---- ask for the server and check it answers ----
 say ""
-say "  HMMS talks to a small helper on your Mac (the Mac running MLX), on port 8090."
+say "  HMMS talks to a small helper on your MLX machine (the Mac or Linux box running MLX), on port 8090."
 while true; do
   IN=""
   if [ -n "$GUESS" ]; then
@@ -84,7 +84,7 @@ while true; do
     if yesno "  Use this address?" y; then IN="$GUESS"; fi
   fi
   if [ -z "$IN" ]; then
-    printf '  Type your Mac'"'"'s helper address (for example: http://my-mac.local:8090): ' > "$TTY"
+    printf '  Type the helper address (for example: http://my-mac.local:8090): ' > "$TTY"
     read -r IN < "$TTY" || IN=""
     if [ -z "$IN" ]; then continue; fi
   fi
@@ -95,7 +95,7 @@ while true; do
     break
   fi
   say "  \033[33mCan't reach $SERVER/status\033[0m"
-  say "  Is the HMMS server part installed on the Mac? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-mac-running-mlx"
+  say "  Is the HMMS server part installed on the MLX machine? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-mlx"
   yesno "  Type a different address?" y || break
   GUESS=""
 done

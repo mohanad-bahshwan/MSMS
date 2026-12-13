@@ -1,16 +1,18 @@
 # Contributing to HMMS
 
-Thanks for helping! Issues and pull requests are welcome. Bug reports, new platforms (macOS client, KDE/Wayland tweaks), better Hermes detection and design polish are all useful.
+Thanks for helping! Issues and pull requests are welcome. Bug reports, test reports from Linux MLX servers (NVIDIA / CPU / WSL), new platforms (macOS client, KDE/Wayland tweaks), better Hermes detection and design polish are all useful.
 
 ## Layout
 
 ```
 server/
-  install.sh              one-line installer for the Mac running MLX (launch agents, ~/.hmms)
+  install.sh              one-line installer for the MLX machine: macOS (launch agents), Linux (systemd user
+                          services) or anything else (supervisor mode); files go in ~/.hmms
   mlx_server_wrapped.py   starts mlx_lm.server unchanged and patches in: load tracking + progress,
                           the "too big" guard, restore-last-model / stay-empty after offload,
                           prompt reading % and tokens/s ([ACTIVITY] blocks)
-  status_server.py        the helper on :8090: GET /status, POST /action/{load,offload,restart,stop,start}
+  status_server.py        the helper on :8090: GET /status, POST /action/{load,offload,restart,stop,start};
+                          Launchd / Systemd / Supervisor classes run the MLX server (HMMS_MANAGER)
 clients/
   windows/HMMS.ps1        WPF widget (Windows PowerShell 5.1, no installs needed)
   windows/install.ps1     interactive one-line installer
@@ -38,7 +40,7 @@ Actions are `POST /action/<kind>[?model=<id>]` with the header `X-ModelState: 1`
 
 ## Testing changes
 
-- **Server:** `python3 -m py_compile server/*.py`. Then run the helper against a test MLX server, e.g. `HMMS_HOST=127.0.0.1 python3 server/status_server.py`, and `curl localhost:8090/status`.
+- **Server:** `python3 -m py_compile server/*.py`. Supervisor mode is the easiest to try anywhere: put a command in a JSON list file and run `HMMS_MANAGER=supervisor HMMS_MLX_CMD_FILE=cmd.json HMMS_HOST=127.0.0.1 python3 server/status_server.py`. Then run the helper against a test MLX server, e.g. `HMMS_HOST=127.0.0.1 python3 server/status_server.py`, and `curl localhost:8090/status`.
 - **Linux widget, without a Linux desktop:** `pip install pycairo`, then `python3 clients/linux/hmms.py --render-test out.png`. This draws every state into one image. Also run `python3 -m pyflakes clients/linux/hmms.py`.
 - **Windows widget:** parse-check in PowerShell:
   `[System.Management.Automation.Language.Parser]::ParseFile("clients\windows\HMMS.ps1",[ref]$null,[ref]$e); $e`.
@@ -51,6 +53,7 @@ Actions are `POST /action/<kind>[?model=<id>]` with the header `X-ModelState: 1`
 - **PowerShell variable names ignore case.** `$Chips` and `$script:chips` are the same variable. Also write `"${var}:8090"`, never `"$var:8090"`, which PowerShell reads as a drive reference.
 - **Keep `HMMS.ps1` pure ASCII.** Windows PowerShell 5.1 reads BOM-less scripts as ANSI. Build any symbols with `[char]0x....`.
 - **The MLX server keeps its own references to the model.** `ModelProvider.reset()` alone doesn't free memory. Offload is a fast restart that comes back empty, through `desired.json`.
+- **Model memory differs by machine:** `mx.device_info()['memory_size']` is unified memory on Apple Silicon and GPU memory on CUDA. On CPU it falls back to RAM. The wrapper writes it to `~/.hmms/machine.json`, so the helper never imports MLX (which would take GPU memory on CUDA).
 - **Hermes's gateway usually runs all the time**, so Hermes detection ignores `gateway run` and its child processes unless the user opts in.
 
 ## Style

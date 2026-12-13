@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+- The server part runs anywhere MLX runs: macOS on Apple Silicon (launch agents), Linux with NVIDIA/CUDA or CPU (systemd user services), and Linux without systemd, e.g. WSL or containers (the helper supervises MLX itself and starts at boot from crontab).
+- Model-memory detection per machine (unified / GPU / RAM) through `mx.device_info()`, with an `HMMS_MEMORY_GB` override.
+- The Linux server installer installs `mlx[cuda]` or `mlx[cpu]` as needed and takes over an existing systemd MLX service.
+- Widgets and installers say "MLX machine" instead of "Mac".
+
 ## 1.0.1
 - README: Quick start at the top with what you need and the one-line install for each system.
 - Installers: the helper address prompt now shows the suggested address and asks "Use this address? (Y/n)", and only asks you to type one if you say no or none was found.

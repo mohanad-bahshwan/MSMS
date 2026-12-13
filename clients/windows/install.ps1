@@ -53,7 +53,7 @@ if ($Uninstall) {
 
 Write-Host ""
 Write-Host "  HMMS  -  Hermes MLX Model Status" -ForegroundColor Cyan
-Write-Host "  Live / loading / offloaded LEDs for the MLX models on your Mac"
+Write-Host "  Live / loading / offloaded LEDs for the MLX models on your MLX machine"
 Write-Host ""
 
 # ---- find Hermes and the MLX server it talks to ----
@@ -68,9 +68,9 @@ if ($hermesHome) {
 }
 if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json; if ($old.server) { $guess = $old.server; $source = "from your last install" } } catch {} }
 
-# ---- the HMMS helper on the Mac: ask, then check it answers ----
+# ---- the HMMS helper on the MLX machine: ask, then check it answers ----
 Write-Host ""
-Write-Host "  HMMS talks to a small helper on your Mac (the Mac running MLX), on port 8090."
+Write-Host "  HMMS talks to a small helper on your MLX machine (the Mac or Linux box running MLX), on port 8090."
 while ($true) {
     $in = $null
     if ($guess) {
@@ -79,7 +79,7 @@ while ($true) {
         if (YesNo "  Use this address?" $true) { $in = $guess }
     }
     if (-not $in) {
-        $in = Read-Host "  Type your Mac's helper address (for example: http://my-mac.local:8090)"
+        $in = Read-Host "  Type the helper address (for example: http://my-mac.local:8090)"
         if ([string]::IsNullOrWhiteSpace($in)) { continue }
     }
     $server = Normalize $in
@@ -90,7 +90,7 @@ while ($true) {
         break
     } catch {
         Write-Host "  Can't reach $server/status ($($_.Exception.Message))" -ForegroundColor Yellow
-        Write-Host "  Is the HMMS server part installed on the Mac? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-mac-running-mlx"
+        Write-Host "  Is the HMMS server part installed on the MLX machine? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-mlx"
         if (-not (YesNo "  Type a different address?" $true)) { break }
         $guess = $null
     }

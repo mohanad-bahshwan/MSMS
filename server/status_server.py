@@ -1,4 +1,5 @@
-"""HMMS helper: reports and controls the models of the Mac's mlx_lm.server for the HMMS widgets.
+"""HMMS helper: reports and controls the models of an mlx_lm.server for the HMMS widgets.
+Runs wherever MLX runs: macOS (Apple Silicon) and Linux (CUDA or CPU).
 
 GET  /status                     live state of every installed model
 POST /action/load?model=<id>     load a model (switches: the server holds one at a time)
@@ -7,16 +8,20 @@ POST /action/restart             restart the MLX server (comes back on its defau
 POST /action/stop                stop the MLX server (nothing loaded)
 POST /action/start               start it again
 POST requests must carry the header X-ModelState: 1 (blocks drive-by browser posts).
-Models too big for this Mac's memory are refused instead of crashing the server.
+Models too big for this machine's model memory are refused instead of crashing the server.
 
-Settings (environment, set by the launchd agent server/install.sh creates):
+Settings (environment, set by the services server/install.sh creates):
   HMMS_HOST          address to listen on (the same one mlx_lm.server uses)   default 127.0.0.1
   HMMS_PORT          port for this helper                                       default 8090
   HMMS_MLX_URL       the mlx_lm.server address                                  default http://<HMMS_HOST>:8080
+  HMMS_MANAGER       what runs the MLX server: launchd | systemd | supervisor     default launchd on macOS, systemd on Linux
   HMMS_MLX_LABEL     launchd label of the MLX server agent                      default io.hmms.mlxserver
-  HMMS_MEM_FRACTION  largest model allowed, as a share of this Mac's memory     default 0.70
+  HMMS_MLX_UNIT      systemd user unit of the MLX server                        default hmms-mlx.service
+  HMMS_MLX_CMD_FILE  supervisor mode: JSON list with the MLX server command     default ~/.hmms/mlx-cmd.json
+  HMMS_MEM_FRACTION  largest model allowed, as a share of the model memory      default 0.70
+  HMMS_MEMORY_GB     override the model memory (GB) if detection is wrong
 """
-import json, os, re, subprocess, threading, time, urllib.parse, urllib.request
+import json, os, re, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,13 +32,122 @@ STATE = os.path.join(HERE, "state.json")
 DESIRED = os.path.join(HERE, "desired.json")
 ACTIVITY = os.path.join(HERE, "activity.json")   # [ACTIVITY]
 HF_HUB = os.path.expanduser("~/.cache/huggingface/hub")
-LABEL = os.environ.get("HMMS_MLX_LABEL", "io.hmms.mlxserver")
-PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
-DOMAIN = f"gui/{os.getuid()}"
-MEM = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip())
-# Apple Silicon lets the GPU use roughly 70-75% of memory; weights also need room for the KV cache.
-LIMIT = MEM * float(os.environ.get("HMMS_MEM_FRACTION", "0.70"))
+MACHINE = os.path.join(HERE, "machine.json")
 GB = 1024 ** 3
+FRACTION = float(os.environ.get("HMMS_MEM_FRACTION", "0.70"))
+
+def os_memory():
+    try:
+        if sys.platform == "darwin":
+            return int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip())
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except Exception:
+        pass
+    return 0
+
+def mem_info():
+    """(model memory, limit). The wrapper writes the real figure (unified / GPU / RAM) to machine.json;
+    until it has, fall back to RAM. Weights also need room for the KV cache, hence the fraction."""
+    if os.environ.get("HMMS_MEMORY_GB"):
+        mem = int(float(os.environ["HMMS_MEMORY_GB"]) * GB)
+        return mem, mem * FRACTION
+    try:
+        m = json.load(open(MACHINE))
+        if m.get("mem"):
+            return int(m["mem"]), float(m.get("limit") or m["mem"] * FRACTION)
+    except Exception:
+        pass
+    mem = os_memory()
+    return mem, mem * FRACTION
+
+# ---------- what runs the MLX server ----------
+
+class Launchd:
+    """macOS launch agent."""
+    def __init__(self):
+        self.label = os.environ.get("HMMS_MLX_LABEL", "io.hmms.mlxserver")
+        self.plist = os.path.expanduser(f"~/Library/LaunchAgents/{self.label}.plist")
+        self.domain = f"gui/{os.getuid()}"
+    def _run(self, *cmd):
+        return subprocess.run(list(cmd), capture_output=True, timeout=60).returncode
+    def running(self):
+        return self._run("launchctl", "print", f"{self.domain}/{self.label}") == 0
+    def start(self):
+        self._run("launchctl", "bootstrap", self.domain, self.plist)
+    def stop(self):
+        self._run("launchctl", "bootout", f"{self.domain}/{self.label}")
+    def restart(self):
+        if self.running():
+            self._run("launchctl", "kickstart", "-k", f"{self.domain}/{self.label}")
+        else:
+            self.start()
+
+class Systemd:
+    """Linux systemd user service."""
+    def __init__(self):
+        self.unit = os.environ.get("HMMS_MLX_UNIT", "hmms-mlx.service")
+    def _run(self, *args):
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
+    def running(self):
+        st = self._run("show", "-p", "ActiveState", "--value", self.unit).stdout.strip()
+        return st in ("active", "activating", "reloading")
+    def start(self):
+        self._run("start", self.unit)
+    def stop(self):
+        self._run("stop", self.unit)
+    def restart(self):
+        self._run("restart", self.unit)
+
+class Supervisor:
+    """No service manager (e.g. WSL without systemd, containers): the helper runs MLX itself
+    and restarts it if it dies, like launchd's KeepAlive / systemd's Restart=always."""
+    def __init__(self):
+        path = os.environ.get("HMMS_MLX_CMD_FILE", os.path.join(HERE, "mlx-cmd.json"))
+        self.cmd = json.load(open(path))
+        self.log = os.path.join(HERE, "mlx-server.log")
+        self.proc, self.want, self.lock = None, True, threading.Lock()
+        threading.Thread(target=self._watch, daemon=True).start()
+    def _spawn(self):
+        out = open(self.log, "ab")
+        self.proc = subprocess.Popen(self.cmd, stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+                                     start_new_session=True)
+    def _kill(self):
+        p, self.proc = self.proc, None
+        if p and p.poll() is None:
+            p.send_signal(signal.SIGTERM)
+            try:
+                p.wait(15)
+            except subprocess.TimeoutExpired:
+                p.kill(); p.wait()
+    def _watch(self):
+        while True:
+            with self.lock:
+                if self.want and (self.proc is None or self.proc.poll() is not None):
+                    self._spawn()
+            time.sleep(2)
+    def running(self):
+        return self.want
+    def start(self):
+        with self.lock:
+            self.want = True
+            if self.proc is None or self.proc.poll() is not None:
+                self._spawn()
+    def stop(self):
+        with self.lock:
+            self.want = False
+            self._kill()
+    def restart(self):
+        with self.lock:
+            self._kill()
+            self.want = True
+            self._spawn()
+
+def make_manager():
+    kind = os.environ.get("HMMS_MANAGER") or ("launchd" if sys.platform == "darwin" else "systemd")
+    return {"launchd": Launchd, "systemd": Systemd, "supervisor": Supervisor}[kind]()
 
 # ---------- inspection ----------
 
@@ -92,8 +206,7 @@ def alive(pid):
         return False
 
 def service_loaded():
-    return subprocess.run(["launchctl", "print", f"{DOMAIN}/{LABEL}"],
-                          capture_output=True).returncode == 0
+    return MANAGER.running()
 
 def short(model_id):
     return (model_id or "").split("/")[-1]
@@ -156,10 +269,9 @@ def _run_load(model_id):
     except Exception as e:
         set_action(busy=False, ok=False, message=f"Load failed: {short(model_id)} ({e})")
 
-def _run_cmd(kind, cmds, done_msg):
+def _run_cmd(kind, fn, done_msg):
     try:
-        for c in cmds:
-            subprocess.run(c, capture_output=True, timeout=60)
+        fn()
         set_action(busy=False, ok=True, message=done_msg)
     except Exception as e:
         set_action(busy=False, ok=False, message=f"{kind} failed: {e}")
@@ -174,11 +286,12 @@ def start_action(kind, model_id=None):
             if not model_id:
                 return 400, False, "No model given"
             if model_id not in cached_models() and not snapshot_dir(model_id):
-                return 404, False, f"{short(model_id)} isn't installed on the Mac"
+                return 404, False, f"{short(model_id)} isn't installed on the MLX machine"
             size = model_size(model_id)
-            if size > LIMIT:
+            mem, limit = mem_info()
+            if mem and size > limit:
                 return 409, False, (f"Blocked: {short(model_id)} needs {size / GB:.1f} GB, "
-                                    f"the Mac has {MEM / GB:.0f} GB (limit {LIMIT / GB:.1f} GB)")
+                                    f"the MLX machine has {mem / GB:.0f} GB (limit {limit / GB:.1f} GB)")
             if not loaded:
                 return 409, False, "MLX is stopped. Start it first"
             if get("/health")[0] != 200:
@@ -199,32 +312,30 @@ def start_action(kind, model_id=None):
             os.replace(tmp, DESIRED)
             name = short(model_id or cur) or "model"
             set_action(type="offload", model=model_id or cur, busy=True, ok=None, message=f"Offloading {name}")
-            threading.Thread(target=_run_cmd, args=("Offload", [["launchctl", "kickstart", "-k", f"{DOMAIN}/{LABEL}"]],
-                                                    f"{name} offloaded"), daemon=True).start()
+            threading.Thread(target=_run_cmd, args=("Offload", MANAGER.restart, f"{name} offloaded"), daemon=True).start()
             return 202, True, f"Offloading {name}"
         if kind == "restart":
-            cmds = ([["launchctl", "kickstart", "-k", f"{DOMAIN}/{LABEL}"]] if loaded
-                    else [["launchctl", "bootstrap", DOMAIN, PLIST]])
-            msg = "Restarting MLX"
+            fn, msg = MANAGER.restart, "Restarting MLX"
         elif kind == "stop":
             if not loaded:
                 return 409, False, "MLX is already stopped"
-            cmds, msg = [["launchctl", "bootout", f"{DOMAIN}/{LABEL}"]], "Stopping MLX"
+            fn, msg = MANAGER.stop, "Stopping MLX"
         elif kind == "start":
             if loaded:
                 return 409, False, "MLX is already running"
-            cmds, msg = [["launchctl", "bootstrap", DOMAIN, PLIST]], "Starting MLX"
+            fn, msg = MANAGER.start, "Starting MLX"
         else:
             return 404, False, "Unknown action"
         set_action(type=kind, model=None, busy=True, ok=None, message=msg)
         done = {"restart": "MLX restarted", "stop": "MLX stopped", "start": "MLX started"}[kind]
-        threading.Thread(target=_run_cmd, args=(kind, cmds, done), daemon=True).start()
+        threading.Thread(target=_run_cmd, args=(kind, fn, done), daemon=True).start()
         return 202, True, msg
 
 # ---------- status ----------
 
 def status():
     loaded = service_loaded()
+    mem, limit = mem_info()
     health, _ = get("/health")
     code, listing = get("/v1/models")
     ids = [m["id"] for m in (listing or {}).get("data", [])] if code == 200 else cached_models()
@@ -262,7 +373,7 @@ def status():
         elif s == "live":
             progress = 1.0
         models.append({"id": i, "name": short(i), "short": shorts.get(i, short(i)), "state": s, "progress": progress,
-                       "size_gb": round(size / GB, 1), "fits": size <= LIMIT})
+                       "size_gb": round(size / GB, 1), "fits": not mem or size <= limit})
     # [ACTIVITY] what the live model is doing: idle / reading the prompt / writing the reply
     activity = {"phase": "idle"}
     try:
@@ -275,7 +386,7 @@ def status():
         pass
     return {"server": server, "models": models, "activity": activity, "phase": phase, "current": model,
             "error": st.get("error") if server == "unhealthy" or phase in ("failed", "crashed") else None,
-            "mem_gb": round(MEM / GB), "limit_gb": round(LIMIT / GB, 1),
+            "mem_gb": round(mem / GB), "limit_gb": round(limit / GB, 1),
             "action": ACTION, "since": st.get("ts"), "time": time.time()}
 
 # ---------- http ----------
@@ -310,5 +421,8 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+MANAGER = None
+
 if __name__ == "__main__":
+    MANAGER = make_manager()
     ThreadingHTTPServer((HOST, PORT), H).serve_forever()

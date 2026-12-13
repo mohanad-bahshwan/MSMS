@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HMMS (Hermes MLX Model Status) for Linux: an always-on-top LED pill for the MLX models on your Mac.
+"""HMMS (Hermes MLX Model Status) for Linux: an always-on-top LED pill for the MLX models on your MLX machine.
 https://github.com/mohanad-bahshwan/HMMS
 
   Click a model            -> menu: Load / Offload / Hide (full name in the menu header)
@@ -246,7 +246,7 @@ class Widget:
         except Exception:
             pass
 
-    # ----- status from the Mac -----
+    # ----- status from the MLX server -----
     def on_status(self, s, now):
         if s is None:
             self.fails += 1
@@ -260,7 +260,7 @@ class Widget:
         if order != self.order:
             self.order, old, self.chips = order, self.chips, {}
             if s is None:
-                self.chips["<offline>"] = Chip({"id": "<offline>", "name": "Mac unreachable", "state": "unknown"})
+                self.chips["<offline>"] = Chip({"id": "<offline>", "name": "MLX unreachable", "state": "unknown"})
             elif not models:
                 self.chips["<empty>"] = Chip({"id": "<empty>", "name": "No models shown", "state": "unknown"})
             else:
@@ -887,7 +887,7 @@ class Shell:
             self._item(menu, "<span foreground='#FF8A8E'>MLX crashed</span>", sensitive=False)
             self._item(menu, "Restart MLX", lambda: self.action("restart"))
         elif not m.get("fits", True):
-            self._item(menu, f"<span foreground='#FF8A8E'>Too big: {m.get('size_gb')} GB on a {s.get('mem_gb')} GB Mac</span>", sensitive=False)
+            self._item(menu, f"<span foreground='#FF8A8E'>Too big: {m.get('size_gb')} GB, only {s.get('mem_gb')} GB available</span>", sensitive=False)
         elif m["state"] == "live":
             self._item(menu, "<span foreground='#FF8A8E'>Offload</span>", lambda: self.action("offload", cid))
         elif m["state"] == "loading":
@@ -909,7 +909,7 @@ class Shell:
         s = w.last
         server = s["server"] if s else "unreachable"
         label = {"up": "Running", "unhealthy": "Crashed: restart it", "stopped": "Stopped", "down": "Starting",
-                 "starting": "Starting", "unreachable": "Mac unreachable"}.get(server, server)
+                 "starting": "Starting", "unreachable": "MLX unreachable"}.get(server, server)
         menu = self._menu()
         self._item(menu, f"<span size='small' weight='bold' foreground='#888888'>MLX SERVER  ·  {label.upper()}</span>", header=True)
         online = s is not None
@@ -948,7 +948,7 @@ class Shell:
     # ----- networking (threads; results come back on the GTK thread) -----
     def poll_loop(self):
         while self.running:
-            if not self.visible:          # Hermes is off: don't poll the Mac
+            if not self.visible:          # Hermes is off: don't poll the server
                 time.sleep(POLL)
                 continue
             try:
@@ -978,7 +978,7 @@ class Shell:
                 except Exception:
                     body = {"ok": False, "message": f"Error {e.code}"}
             except Exception:
-                body = {"ok": False, "message": "Couldn't reach the Mac"}
+                body = {"ok": False, "message": "Couldn't reach the MLX server"}
             msg = body.get("message", "")
             self.GLib.idle_add(lambda: (self.w.toast(msg + ("…" if body.get("ok") else ""), "warn" if body.get("ok") else "err"), False)[1])
         threading.Thread(target=run, daemon=True).start()
@@ -1041,7 +1041,7 @@ def render_test(path):
     frames.append(frame("MLX stopped", status(st, server="stopped")))
     w.order = None
     w.fails = 3
-    frames.append(frame("Mac unreachable", None))
+    frames.append(frame("MLX unreachable", None))
     frames.append(frame("hidden: arrow tab at the right edge", status(base), mode="collapsed"))
     width = max(f[1].get_width() for f in frames) + 40
     height = sum(f[1].get_height() + 26 for f in frames) + 20

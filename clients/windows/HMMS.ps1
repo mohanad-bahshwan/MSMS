@@ -1,4 +1,4 @@
-# HMMS (Hermes MLX Model Status) - always-on-top LED pill for the MLX models on your Mac.
+# HMMS (Hermes MLX Model Status) - always-on-top LED pill for the MLX models on your MLX machine.
 #   https://github.com/mohanad-bahshwan/HMMS
 #   Click a model        -> menu: Load / Offload / Hide (the server holds one model at a time)
 #   Loading              -> LED and pill flash blue, faster as the weights come in; green flash = locked and loaded
@@ -490,7 +490,7 @@ function Disarm {
 function Chip-Click($id) {
     if ($id.StartsWith("<")) { Build-Menu; $Menu.IsOpen = $true; return }
     $chip = $script:chipMap[$id]; if (-not $chip) { return }
-    if ($script:last -eq $null) { Show-Toast "Can't reach the Mac" "err"; Shake $chip.root; return }
+    if ($script:last -eq $null) { Show-Toast "Can't reach the MLX server" "err"; Shake $chip.root; return }
     $Menu.IsOpen = $false
     Build-ModelMenu $chip.model
     $ModelMenu.PlacementTarget = $chip.root
@@ -523,7 +523,7 @@ function Build-ModelMenu($m) {
         New-MenuRow ([char]0xE7BA) "MLX crashed" "none" "#FF8A8E" $false $box | Out-Null
         New-MenuRow ([char]0xE72C) "Restart MLX" "do:restart" "#E6FFFFFF" $true $box | Out-Null
     } elseif (-not $m.fits) {
-        New-MenuRow ([char]0xE72E) "Too big: $($m.size_gb) GB on a $($s.mem_gb) GB Mac" "none" "#FF8A8E" $false $box | Out-Null
+        New-MenuRow ([char]0xE72E) "Too big: $($m.size_gb) GB, only $($s.mem_gb) GB available" "none" "#FF8A8E" $false $box | Out-Null
     } elseif ($m.state -eq "live") {
         New-MenuRow ([char]0xE898) "Offload" "offload:$($m.id)" "#FF8A8E" $true $box | Out-Null
     } elseif ($m.state -eq "loading") {
@@ -581,7 +581,7 @@ function Build-Menu {
     $MenuItems.Children.Clear()
     $s = $script:last
     $server = "unreachable"; if ($s) { $server = $s.server }
-    $label = @{ up = "Running"; unhealthy = "Crashed - restart it"; stopped = "Stopped"; down = "Starting"; starting = "Starting"; unreachable = "Mac unreachable" }[$server]
+    $label = @{ up = "Running"; unhealthy = "Crashed - restart it"; stopped = "Stopped"; down = "Starting"; starting = "Starting"; unreachable = "MLX unreachable" }[$server]
     New-MenuHeader "MLX server  -  $label"
     $online = ($s -ne $null)
     New-MenuRow ([char]0xE72C) "Restart MLX" "restart" "#E6FFFFFF" $online | Out-Null
@@ -748,7 +748,7 @@ function Render {
         $script:order = $order
         $Chips.Children.Clear(); $script:chipMap = @{}
         if ($s -eq $null) {
-            $c = New-Chip @{ id = "<offline>"; name = "Mac unreachable"; state = "unknown"; size_gb = 0; fits = $true }
+            $c = New-Chip @{ id = "<offline>"; name = "MLX unreachable"; state = "unknown"; size_gb = 0; fits = $true }
             $script:chipMap["<offline>"] = $c; $Chips.Children.Add($c.root) | Out-Null
         } elseif ($models.Count -eq 0) {
             $c = New-Chip @{ id = "<empty>"; name = "No models shown"; state = "unknown"; size_gb = 0; fits = $true }
@@ -839,7 +839,7 @@ $timer.Add_Tick({
             try { $body = $resp.Content.ReadAsStringAsync().Result | ConvertFrom-Json } catch {}
             if ($body -and -not $body.ok) { Show-Toast $body.message "err" }
             elseif ($body) { Show-Toast "$($body.message)..." "warn" }
-        } else { Show-Toast "Couldn't reach the Mac" "err" }
+        } else { Show-Toast "Couldn't reach the MLX server" "err" }
         $script:actTask = $null
     }
     if ($script:armed -and [DateTime]::Now -ge $script:armedUntil) { Disarm; if (-not $Menu.IsOpen) { Hide-Toast } else { Build-Menu } }
