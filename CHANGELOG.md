@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.18
+
+- **Windows: label left, power right, models centred.** The server label stays at the left end and the power / hide buttons at the right end; the models sit in the middle with equal space on both sides.
+
 ## 1.11.17
 
 - **Windows: the top row stays together, centred.** The server label, the models and the power / hide buttons sit side by side in the middle of the widget; the extra width the memory bar needs is split evenly on both sides (no more power button stranded at the right end).

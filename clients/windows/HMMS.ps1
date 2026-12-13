@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.17"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.18"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -137,7 +137,10 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
         <DropShadowEffect BlurRadius="22" ShadowDepth="4" Direction="270" Opacity="0.55" Color="#000000"/>
       </Border.Effect>
       <StackPanel x:Name="PillBody">
-        <StackPanel x:Name="TopRow" Orientation="Horizontal" HorizontalAlignment="Center">
+        <!-- top row: server label pinned left, power / hide pinned right, the models centred between them -->
+        <Grid x:Name="TopRow">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Top">
           <Border x:Name="Brand" CornerRadius="16" Padding="10,0,8,0" Height="30" Margin="0,2,0,2" VerticalAlignment="Top" Background="Transparent" Cursor="SizeAll">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <TextBlock x:Name="BrandText" Text="MLX" FontFamily="$FONT" FontSize="10.5" FontWeight="Bold" Foreground="#73FFFFFF" VerticalAlignment="Center"/>
@@ -145,7 +148,9 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
             </StackPanel>
           </Border>
           <Rectangle x:Name="BrandDiv" Width="1" Height="16" Margin="2,9,6,0" VerticalAlignment="Top" Fill="#1FFFFFFF"/>
-          <Grid x:Name="ChipsBox"><WrapPanel x:Name="Chips" Orientation="Horizontal" HorizontalAlignment="Center"/></Grid>
+          </StackPanel>
+          <Grid x:Name="ChipsBox" Grid.Column="1"><WrapPanel x:Name="Chips" Orientation="Horizontal" HorizontalAlignment="Center"/></Grid>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
           <Rectangle Width="1" Height="16" Margin="4,9,4,0" VerticalAlignment="Top" Fill="#1FFFFFFF"/>
           <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Margin="0,2,0,2" VerticalAlignment="Top" Background="Transparent" Cursor="Hand" ToolTip="Server controls">
             <Grid>
@@ -156,7 +161,8 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
           <Border x:Name="CollapseBtn" Width="24" Height="30" CornerRadius="12" Background="Transparent" Cursor="Hand" ToolTip="Hide to the right" Margin="1,2,0,2" VerticalAlignment="Top">
             <TextBlock Text="&#xE76C;" FontFamily="$ICON" FontSize="11" Foreground="#80FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
-        </StackPanel>
+          </StackPanel>
+        </Grid>
         <Grid x:Name="DrawerHost" Visibility="Collapsed">
           <Border x:Name="DrawerClip" ClipToBounds="True" MaxHeight="0" Margin="0,5,0,2">
             <Border x:Name="Drawer" CornerRadius="14" BorderThickness="1" Padding="7,2,7,2">
@@ -1245,7 +1251,7 @@ function Render-Memory {
         $MemRows.Visibility = "Visible"; $MemRows.Opacity = 0
         Animate-Double $MemRows ([System.Windows.UIElement]::OpacityProperty) 1 400
     }
-    # wide enough for a readable bar; the top row (label, models, power) stays together, centred in that width
+    # wide enough for a readable bar; the label stays left, power right, the models centred between them
     $PillBody.MinWidth = 380
     foreach ($p in $pools) {
         $ui = $script:memUi[$p.id]; if (-not $ui) { continue }
