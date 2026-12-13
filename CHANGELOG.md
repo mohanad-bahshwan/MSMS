@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.4
+
+- **Windows: "Close widget" no longer kills it when it follows Hermes.** It hides until Hermes next starts, then comes back by itself. (Before, it quit until the next login, so restarting Hermes didn't bring it back.)
+
 ## 1.11.3
 
 - **Windows: the widget no longer vanishes silently.** An error while it runs is logged to `%LOCALAPPDATA%\HMMS\crash.log` and the widget keeps going; an error at startup is logged there too.

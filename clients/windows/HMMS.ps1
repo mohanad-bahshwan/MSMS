@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.3"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.4"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1461,7 +1461,10 @@ function Menu-Click($row, $key) {
         "none"      { }
         "memtoggle" { $script:cfg.memory = -not $script:cfg.memory; Save-Config; $Menu.IsOpen = $false; Render-Memory }
         "reset" { $script:cfg.left = $null; $script:cfg.top = $null; Save-Config; Place-Window; $Menu.IsOpen = $false }
-        "exit"  { $win.Close() }   # quits until next login (or run it again)
+        "exit"  {
+            # following Hermes: hide until Hermes next starts (the widget keeps watching); otherwise quit until next login
+            if ($script:cfg.follow_hermes) { $script:dismissed = $true; Vanish } else { $win.Close() }
+        }
         "update" { $Menu.IsOpen = $false; Do-Update }
         default {
             # restart / stop / start: click twice to confirm
@@ -1851,6 +1854,7 @@ $timer.Start()
 # The always-on "gateway run" counts only if hermes_gateway is true in the config.
 $script:hermes = [hashtable]::Synchronized(@{ running = $false; ready = $false; stop = $false })
 $script:visible = $true
+$script:dismissed = $false   # closed while Hermes runs: stay hidden until Hermes stops and starts again
 if ($script:cfg.follow_hermes) {
     $script:visible = $false
     $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
@@ -1912,7 +1916,8 @@ $hermesTimer = New-Object System.Windows.Threading.DispatcherTimer
 $hermesTimer.Interval = [TimeSpan]::FromMilliseconds(500)
 $hermesTimer.Add_Tick({
     if (-not $script:hermes.ready) { return }
-    if ($script:hermes.running -and -not $script:visible) { Reveal }
+    if (-not $script:hermes.running) { $script:dismissed = $false }
+    if ($script:hermes.running -and -not $script:visible -and -not $script:dismissed) { Reveal }
     elseif (-not $script:hermes.running -and $script:visible) { Vanish }
 })
 if ($script:cfg.follow_hermes) { $hermesTimer.Start() }
