@@ -49,21 +49,20 @@ if ! have_deps; then
   have_deps || { say "GTK bindings still missing." >&2; exit 1; }
 fi
 
-# ---- find Hermes and the model server it uses ----
-GUESS=""; SOURCE=""; HERMES_FOUND=n
+# ---- find Hermes and every model server it uses ----
+HERMES_FOUND=n; HFILES=()
 for h in "${HERMES_HOME:-}" "$HOME/.hermes" "${XDG_CONFIG_HOME:-$HOME/.config}/hermes" "$HOME/.local/share/hermes"; do
   if [ -n "$h" ] && [ -f "$h/config.yaml" ]; then
     HERMES_FOUND=y
     say "  Found Hermes settings in $h"
-    host=$(grep -Eo 'base_url:[[:space:]]*["'"'"']?https?://[^/[:space:]"'"'"':]+' "$h/config.yaml" | head -1 | grep -Eo 'https?://.*' || true)
-    if [ -n "$host" ]; then GUESS="$host:8090"; SOURCE="from your Hermes settings"; say "  Hermes uses the model server at $host"; fi
+    HFILES=("$h/config.yaml"); [ -f "$h/.env" ] && HFILES+=("$h/.env")
     break
   fi
 done
 command -v hermes >/dev/null && HERMES_FOUND=y
+OLD=""
 if [ -f "$CFG" ]; then
   OLD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("server") or "")' "$CFG" 2>/dev/null || true)
-  if [ -n "$OLD" ]; then GUESS="$OLD"; SOURCE="from your last install"; fi
 fi
 
 normalize() {
@@ -73,18 +72,143 @@ normalize() {
   echo "$s"
 }
 
-# ---- ask for the server and check it answers ----
+# lists every model server address in Hermes's settings (plus the last install), and checks each for the HMMS helper
+SCAN=""
+IFS= read -r -d '' SCAN <<'PYSCAN' || true
+import re, sys, os, json, urllib.request, concurrent.futures as cf
+# args: last_server_or_empty, file...
+last, files = sys.argv[1], sys.argv[2:]
+SKIP = ("openrouter.ai", "openai.com", "anthropic.com", "nousresearch.com", "googleapis.com", "google.com", "groq.com",
+        "together.xyz", "together.ai", "deepseek.com", "mistral.ai", "x.ai", "fireworks.ai", "huggingface.co", "github.com",
+        "githubusercontent.com", "perplexity.ai", "cohere.ai", "cohere.com", "azure.com", "amazonaws.com", "nvidia.com",
+        "z.ai", "moonshot.ai", "moonshot.cn", "minimax.io", "minimaxi.com", "kimi.com", "bigmodel.cn", "dashscope.aliyuncs.com",
+        "portal.nousresearch.com", "localhost.run", "ngrok.io", "elevenlabs.io", "exa.ai", "tavily.com", "firecrawl.dev",
+        "browserbase.com", "fal.ai", "brave.com", "serper.dev", "duckduckgo.com", "wikipedia.org", "telegram.org", "discord.com",
+        "slack.com", "whatsapp.net", "honcho.dev", "modal.com", "daytona.io", "e2b.dev")
+URL = re.compile(r'(https?)://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::(\d+))?')
+found = {}
+def add(host, label):
+    h = host.lower()
+    if any(h == d or h.endswith("." + d) for d in SKIP):
+        return
+    e = found.setdefault(h, {"host": host, "labels": []})
+    if label and label not in e["labels"]:
+        e["labels"].append(label)
+NAMEKEYS = ("name", "label", "id", "title")
+for path in files:
+    try:
+        text = open(path, encoding="utf-8-sig", errors="replace").read().splitlines()
+    except OSError:
+        continue
+    if not path.endswith((".yaml", ".yml")):          # .env style
+        for ln in text:
+            m = re.match(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["\']?(.*)', ln)
+            if m and not ln.lstrip().startswith("#"):
+                for u in URL.finditer(m.group(2)):
+                    add(u.group(2), m.group(1))
+        continue
+    rows = []                                      # (effective indent, key, value, item start)
+    for ln in text:
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            rows.append(None); continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        s = ln.strip(); item = False
+        if s.startswith("- "):
+            item = True; s = s[2:].lstrip(); ind += 2
+        m = re.match(r'([^:\s][^:]*?):(?:\s+(.*))?$', s)
+        key, val = (m.group(1).strip().strip('"\''), (m.group(2) or "").strip()) if m and not s.startswith(("http:", "https:")) else (None, s)
+        rows.append((ind, key, val, item))
+    for i, r in enumerate(rows):
+        if not r or not r[2]:
+            continue
+        for u in URL.finditer(r[2]):
+            ind = r[0]; name = None; model = None
+            j = i                                  # siblings above, inside the same block
+            while j >= 0:
+                q = rows[j]
+                if q:
+                    if q[0] < ind: break
+                    if q[0] == ind:
+                        if q[1] in NAMEKEYS and q[2]: name = name or q[2].strip('"\'')
+                        if q[1] in ("model", "default") and q[2]: model = model or q[2].strip('"\'')
+                        if q[3]: break
+                j -= 1
+            j = i + 1                              # siblings below
+            while j < len(rows):
+                q = rows[j]
+                if q:
+                    if q[0] < ind or (q[0] == ind and q[3]): break
+                    if q[0] == ind:
+                        if q[1] in NAMEKEYS and q[2]: name = name or q[2].strip('"\'')
+                        if q[1] in ("model", "default") and q[2]: model = model or q[2].strip('"\'')
+                j += 1
+            path_keys, lvl = [], ind               # parent keys
+            for q in reversed(rows[:i]):
+                if q and q[0] < lvl and q[1]:
+                    path_keys.insert(0, q[1]); lvl = q[0]
+                    if lvl == 0: break
+            label = name or (".".join(path_keys) if path_keys else (r[1] or ""))
+            if label == "model": label = "main model"
+            if model and model not in label:
+                label += " (" + model.rsplit("/", 1)[-1] + ")"
+            add(u.group(2), label)
+cands = []
+if last:
+    m = URL.match(last if "://" in last else "http://" + last)
+    if m:
+        h = m.group(2).lower()
+        e = found.pop(h, None)
+        cands.append({"addr": last, "labels": ["your last install"] + (e["labels"] if e else [])})
+for h, e in found.items():
+    cands.append({"addr": "http://%s:8090" % e["host"], "labels": e["labels"]})
+def probe(c):
+    try:
+        with urllib.request.urlopen(c["addr"].rstrip("/") + "/status", timeout=3) as r:
+            d = json.load(r)
+        names = [m.get("short") or m.get("name", "?") for m in d.get("models", [])]
+        c["ok"] = True
+        c["note"] = "HMMS ready: %s, %d model%s%s" % (d.get("engine", "MLX"), len(names), "" if len(names) == 1 else "s",
+                                                     (" (" + ", ".join(names[:3]) + (", ..." if len(names) > 3 else "") + ")") if names else "")
+    except Exception:
+        c["ok"] = False
+        c["note"] = "no HMMS helper answering yet"
+    return c
+with cf.ThreadPoolExecutor(8) as ex:
+    cands = list(ex.map(probe, cands))
+for c in cands:
+    print("%s\t%s\t%s\t%s" % (c["addr"], ", ".join(c["labels"]) or "-", "1" if c["ok"] else "0", c["note"]))
+PYSCAN
+
+# ---- pick the server and check it answers ----
 say ""
 say "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
+say "  Checking the model servers in your Hermes settings..."
 while true; do
+  ADDRS=(); LINES=(); DEF=""
+  while IFS=$'\t' read -r a l ok note; do
+    [ -n "$a" ] || continue
+    ADDRS+=("$a")
+    if [ "$ok" = 1 ]; then LINES+=("\033[1m$l\033[0m  -  $a  -  \033[32m$note\033[0m"); [ -z "$DEF" ] && DEF=${#ADDRS[@]}
+    else LINES+=("\033[1m$l\033[0m  -  $a  -  \033[33m$note\033[0m"); fi
+  done < <(python3 -I -c "$SCAN" "$OLD" "${HFILES[@]}" 2>/dev/null || true)
+  N=$(( ${#ADDRS[@]} + 1 ))
   IN=""
-  if [ -n "$GUESS" ]; then
-    say "  Suggested helper address ($SOURCE):"
-    say "    \033[1m$GUESS\033[0m"
-    if yesno "  Use this address?" y; then IN="$GUESS"; fi
+  if [ ${#ADDRS[@]} -gt 0 ]; then
+    say ""
+    say "  Which model server should the widget show?"
+    for i in "${!LINES[@]}"; do say "    $((i + 1))) ${LINES[$i]}"; done
+    say "    $N) Enter an address manually"
+    C=$(ask "  Choose 1-$N" "${DEF:-1}")
+    case "$C" in
+      ''|*[!0-9]*) say "  Type a number from 1 to $N."; continue ;;
+    esac
+    if [ "$C" -ge 1 ] && [ "$C" -lt "$N" ]; then IN="${ADDRS[$((C - 1))]}"
+    elif [ "$C" -ne "$N" ]; then say "  Type a number from 1 to $N."; continue; fi
+  else
+    say "  No model server addresses were found in Hermes's settings."
   fi
   if [ -z "$IN" ]; then
-    printf '  Type the helper address (for example: http://my-mac.local:8090): ' > "$TTY"
+    printf '  Type the helper address (for example: http://my-mac.local:8090 or 192.168.1.20): ' > "$TTY"
     read -r IN < "$TTY" || IN=""
     if [ -z "$IN" ]; then continue; fi
   fi
@@ -95,9 +219,8 @@ while true; do
     break
   fi
   say "  \033[33mCan't reach $SERVER/status\033[0m"
-  say "  Is the HMMS server part installed on the machine running your models? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
-  yesno "  Type a different address?" y || break
-  GUESS=""
+  say "  Install the HMMS server part on that machine first: https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
+  yesno "  Pick a different one?" y || break
 done
 
 # ---- follow Hermes? ----

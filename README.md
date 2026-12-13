@@ -60,7 +60,7 @@ Linux (terminal):
 curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash
 ```
 
-The installer suggests your model server's address (read from Hermes's settings) and asks **"Use this address? (Y/n)"**, then installs and starts the widget. **Run the same line again any time to update** to the latest version or to change your answers. These links always point to the newest release.
+The installer finds **every** model server address in Hermes's settings (main model, custom providers, fallbacks, ...), checks which ones already answer, and shows a numbered list: pick one, or choose the last option to type an address yourself. Then it installs and starts the widget. **Run the same line again any time to update** to the latest version or to change your answers. These links always point to the newest release.
 
 Details for each step are in [Install](#install) below.
 
@@ -111,7 +111,7 @@ irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.
 - **Your existing setup:** if it finds an `mlx_lm.server` or `llama-server` already set up (a launch agent, a systemd unit or, on Windows, a running `llama-server`), it reuses its model, address, port and options. Any original service is kept as a backup.
 - **Missing software:** it offers to install what's missing. For MLX: a Python with `mlx-lm` (`mlx[cuda]` with an NVIDIA GPU, `mlx[cpu]` otherwise). For llama.cpp: `llama-server` with Homebrew or winget, plus Python 3 for the helper on Windows.
 - **llama.cpp router mode** (recommended): you pick a folder of `.gguf` files and how many models may be loaded at once. **Hermes must then name the model it wants**: the installer lists the names to put in Hermes's model setting.
-- **Questions:** it asks for the address to listen on (it suggests your Tailscale or LAN IP) and the ports. On Windows, it offers to open those ports in Windows Firewall for your LAN and Tailscale only.
+- **Questions:** it lists every address of the machine (Tailscale, LAN, all networks, this machine only) as numbered options, plus "Enter an address manually", then asks for the ports. On Windows, it offers to open those ports in Windows Firewall for your LAN and Tailscale only.
 - **When it's done,** it prints the address to give Hermes, plus the one-line installers for your PCs.
 - **Run it yourself instead:** on Windows, answer **No** to "Let HMMS run llama-server?" and HMMS only watches the server you start. The pill then shows states, but can't load, offload or restart.
 
@@ -131,7 +131,7 @@ curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/
 
 The installer:
 
-1. Reads Hermes's own config to find your model server, shows the suggested helper address and asks **"Use this address? (Y/n)"**. Answer `n` to type a different one.
+1. Reads Hermes's settings (`config.yaml` and `.env`) and lists **every** model server address in them, by name (e.g. `1) Venus`, `2) RTX`), each marked "HMMS ready" or "no HMMS helper answering yet". Pick a number, or the last option to type an address manually. Cloud APIs (OpenRouter, OpenAI, ...) are left out.
 2. Checks the helper answers and lists your models.
 3. Asks whether to **show the widget only while Hermes runs** (default yes), and whether Hermes's always-on **gateway** counts as "running" (default no, so only the Hermes CLI or app you open counts).
 4. Installs the widget, sets it to start at login, and starts it.

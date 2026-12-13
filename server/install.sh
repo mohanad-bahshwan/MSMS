@@ -326,22 +326,48 @@ if [ "$ENGINE" = llamacpp ] && [ "$KEEP" = n ]; then
 fi
 
 # ======================= settings =======================
-if [ -z "$HOST" ]; then
-  TS=""
-  for t in tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale; do
-    if command -v "$t" >/dev/null 2>&1; then TS=$("$t" ip -4 2>/dev/null | head -1 || true); [ -n "$TS" ] && break; fi
-  done
-  if [ -z "$TS" ]; then
-    if [ "$OS" = Darwin ]; then TS=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
-    else TS=$(hostname -I 2>/dev/null | awk '{print $1}' || true); fi
-  fi
-  HOST="${TS:-127.0.0.1}"
-fi
+# every IPv4 address of this machine, labelled
+list_ips() {
+  { if [ "$OS" = Darwin ]; then ifconfig 2>/dev/null | awk '/inet /{print $2}'
+    else hostname -I 2>/dev/null | tr ' ' '\n'; ip -4 -o addr show 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}'; fi
+    for t in tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale; do
+      command -v "$t" >/dev/null 2>&1 && "$t" ip -4 2>/dev/null; done; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^127\.' | awk '!s[$0]++'
+}
+ip_label() {
+  case "$1" in
+    100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) echo "Tailscale" ;;
+    192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) echo "home / office network (LAN)" ;;
+    169.254.*) echo "link-local (usually not useful)" ;;
+    *) echo "other network (make sure it's not public)" ;;
+  esac
+}
 say ""
 say "  The address must be reachable from the machines running Hermes (a Tailscale or LAN address)."
 say "  Anyone who can reach it can see and switch your models, so don't use a public address."
 [ "$ENGINE" = mlx ] && MODEL=$(ask "  Default model (Hugging Face id)" "${MODEL:-mlx-community/Qwen2.5-7B-Instruct-4bit}")
-HOST=$(ask "  Address to listen on" "$HOST")
+IPS=(); LBL=()
+if [ -n "$HOST" ]; then IPS+=("$HOST"); LBL+=("your current setting"); fi
+while read -r ip; do
+  [ -n "$ip" ] && [ "$ip" != "$HOST" ] && { IPS+=("$ip"); LBL+=("$(ip_label "$ip")"); }
+done < <(list_ips || true)
+for x in 0.0.0.0 127.0.0.1; do
+  [ "$x" != "$HOST" ] || continue
+  IPS+=("$x"); [ $x = 0.0.0.0 ] && LBL+=("all networks of this machine") || LBL+=("this machine only (Hermes must run here too)")
+done
+DEFI=1
+if [ -z "$HOST" ]; then for i in "${!LBL[@]}"; do [ "${LBL[$i]}" = Tailscale ] && { DEFI=$((i + 1)); break; }; done; fi
+NIP=$(( ${#IPS[@]} + 1 ))
+while :; do
+  say "  Which address should the model server listen on?"
+  for i in "${!IPS[@]}"; do say "    $((i + 1))) \033[1m${IPS[$i]}\033[0m  -  ${LBL[$i]}"; done
+  say "    $NIP) Enter an address manually"
+  C=$(ask "  Choose 1-$NIP" "$DEFI")
+  case "$C" in ''|*[!0-9]*) say "  Type a number from 1 to $NIP."; continue ;; esac
+  if [ "$C" -ge 1 ] && [ "$C" -lt "$NIP" ]; then HOST="${IPS[$((C - 1))]}"; break; fi
+  if [ "$C" -eq "$NIP" ]; then
+    t=$(ask "  Address to listen on" ""); [ -n "$t" ] && { HOST="$t"; break; }
+  else say "  Type a number from 1 to $NIP."; fi
+done
 PORT=$(ask "  $NAME server port" "${PORT:-8080}")
 HPORT=$(ask "  HMMS helper port" "8090")
 [ "$ENGINE" = llamacpp ] && EXTRA=$(ask "  Extra llama-server options (e.g. -ngl 99 -c 8192), Enter for none" "$EXTRA")

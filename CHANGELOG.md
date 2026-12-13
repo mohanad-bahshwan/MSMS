@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+
+- **Pick from every server Hermes knows.** The widget installers (Windows and Linux) now read *all* model server addresses in Hermes's settings (main model, custom providers, fallback and auxiliary models, `.env` base URLs), name each one, check which already has the HMMS helper, and show them as numbered options with "Enter an address manually" last. Before, only the first address was suggested.
+- **Numbered listen-address menu.** The server installers (Mac/Linux and Windows) list every address of the machine (Tailscale, LAN, all networks, this machine only) as numbered options, plus manual entry.
+
 ## 1.2.1
 
 - **Wrong-computer guard.** Running the server installer on a computer with no model server (for example the Linux box that only runs Hermes) now says so, shows which line to run on which computer, and offers to install the widget instead.

@@ -220,18 +220,43 @@ if ($top -and -not $prev) {
 } elseif ($prev) { $managed = [bool]$prev.managed }
 
 # ======================= address =======================
-if (-not $listen) {
-    $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-    if (Test-Path $ts) { try { $listen = (& $ts ip -4 2>$null | Select-Object -First 1) } catch {} }
-    if (-not $listen) {
-        try { $listen = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress } catch {}
-    }
-    if (-not $listen) { $listen = "127.0.0.1" }
+function Ip-Label($ip) {
+    if ($ip -match '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.') { return "Tailscale" }
+    if ($ip -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)') { return "home / office network (LAN)" }
+    if ($ip -like '169.254.*') { return "link-local (usually not useful)" }
+    return "other network (make sure it's not public)"
 }
+$ipList = New-Object System.Collections.ArrayList; $lblList = New-Object System.Collections.ArrayList
+if ($listen) { [void]$ipList.Add([string]$listen); [void]$lblList.Add("your current setting") }
+$found = @()
+$ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+if (Test-Path $ts) { try { $found += @(& $ts ip -4 2>$null) } catch {} }
+try { $found += @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.IPAddress -notlike '127.*' } | ForEach-Object { $_.IPAddress }) } catch {}
+foreach ($ip in $found) {
+    $ip = "$ip".Trim()
+    if ($ip -match '^\d+\.\d+\.\d+\.\d+$' -and -not $ipList.Contains($ip)) { [void]$ipList.Add($ip); [void]$lblList.Add((Ip-Label $ip)) }
+}
+if (-not $ipList.Contains("0.0.0.0")) { [void]$ipList.Add("0.0.0.0"); [void]$lblList.Add("all networks of this PC") }
+if (-not $ipList.Contains("127.0.0.1")) { [void]$ipList.Add("127.0.0.1"); [void]$lblList.Add("this PC only (Hermes must run here too)") }
+$defIp = 1
+if (-not $listen) { $ti = $lblList.IndexOf("Tailscale"); if ($ti -ge 0) { $defIp = $ti + 1 } }
 Say ""
 Say "  The address must be reachable from the machines running Hermes (a Tailscale or LAN address)."
 Say "  Anyone who can reach it can see and switch your models, so don't use a public address."
-$listen = Ask "  Address to listen on" $listen
+$nIp = $ipList.Count + 1
+while ($true) {
+    Say "  Which address should llama-server listen on?"
+    for ($i = 0; $i -lt $ipList.Count; $i++) {
+        Write-Host ("    {0}) " -f ($i + 1)) -NoNewline; Write-Host $ipList[$i] -ForegroundColor White -NoNewline; Write-Host "  -  $($lblList[$i])"
+    }
+    Say "    $nIp) Enter an address manually"
+    $choice = Ask "  Choose 1-$nIp" "$defIp"
+    $num = 0
+    if (-not [int]::TryParse($choice, [ref]$num) -or $num -lt 1 -or $num -gt $nIp) { Say "  Type a number from 1 to $nIp." Yellow; continue }
+    if ($num -lt $nIp) { $listen = $ipList[$num - 1]; break }
+    $t = Ask "  Address to listen on" ""
+    if ($t) { $listen = $t; break }
+}
 # 0.0.0.0 means "every address": connect locally through 127.0.0.1, tell others the LAN / Tailscale address
 $local = $listen; $reach = $listen
 if ($listen -in @("0.0.0.0", "::", "[::]")) {

@@ -56,30 +56,153 @@ Write-Host "  HMMS  -  Hermes MLX Model Status" -ForegroundColor Cyan
 Write-Host "  Live / loading / offloaded LEDs for the models on your MLX or llama.cpp server"
 Write-Host ""
 
-# ---- find Hermes and the model server it talks to ----
+# ---- find Hermes and every model server it uses ----
 $hermesHome = @($env:HERMES_HOME, (Join-Path $env:LOCALAPPDATA "hermes"), (Join-Path $env:APPDATA "hermes"), (Join-Path $HOME ".hermes")) |
     Where-Object { $_ -and (Test-Path (Join-Path $_ "config.yaml")) } | Select-Object -First 1
 $hermesFound = [bool]$hermesHome -or [bool](Get-Command hermes -ErrorAction SilentlyContinue)
-$guess = $null; $source = ""
+$hfiles = @()
 if ($hermesHome) {
     Write-Host "  Found Hermes settings in $hermesHome"
-    $m = Select-String -Path (Join-Path $hermesHome "config.yaml") -Pattern 'base_url:\s*["'']?(https?://[^/\s"'':]+)' | Select-Object -First 1
-    if ($m) { $guess = $m.Matches[0].Groups[1].Value + ":8090"; $source = "from your Hermes settings"; Write-Host "  Hermes uses the model server at $($m.Matches[0].Groups[1].Value)" }
+    $hfiles += (Join-Path $hermesHome "config.yaml")
+    if (Test-Path (Join-Path $hermesHome ".env")) { $hfiles += (Join-Path $hermesHome ".env") }
 }
-if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json; if ($old.server) { $guess = $old.server; $source = "from your last install" } } catch {} }
+$lastServer = $null
+if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json; if ($old.server) { $lastServer = [string]$old.server } } catch {} }
 
-# ---- the HMMS helper on the model server machine: ask, then check it answers ----
+# Every model server address in Hermes's settings (plus the last install), each checked for the HMMS helper.
+function Get-Servers($files, $last) {
+    $skip = @("openrouter.ai","openai.com","anthropic.com","nousresearch.com","googleapis.com","google.com","groq.com","together.xyz",
+        "together.ai","deepseek.com","mistral.ai","x.ai","fireworks.ai","huggingface.co","github.com","githubusercontent.com",
+        "perplexity.ai","cohere.ai","cohere.com","azure.com","amazonaws.com","nvidia.com","z.ai","moonshot.ai","moonshot.cn",
+        "minimax.io","minimaxi.com","kimi.com","bigmodel.cn","dashscope.aliyuncs.com","ngrok.io","elevenlabs.io","exa.ai",
+        "tavily.com","firecrawl.dev","browserbase.com","fal.ai","brave.com","serper.dev","duckduckgo.com","wikipedia.org",
+        "telegram.org","discord.com","slack.com","whatsapp.net","honcho.dev","modal.com","daytona.io","e2b.dev")
+    $urlRe = 'https?://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d+)?'
+    $found = [ordered]@{}
+    $add = {
+        param($h, $label)
+        $k = $h.ToLower()
+        foreach ($d in $skip) { if ($k -eq $d -or $k.EndsWith("." + $d)) { return } }
+        if (-not $found.Contains($k)) { $found[$k] = [pscustomobject]@{ host = $h; labels = (New-Object System.Collections.ArrayList) } }
+        if ($label -and -not $found[$k].labels.Contains($label)) { [void]$found[$k].labels.Add($label) }
+    }
+    foreach ($f in $files) {
+        $text = @(Get-Content -LiteralPath $f -Encoding UTF8 -ErrorAction SilentlyContinue)
+        if ($f -notmatch '\.ya?ml$') {
+            foreach ($ln in $text) {
+                if ($ln -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$' -and $ln.TrimStart() -notlike '#*') {
+                    $k = $Matches[1]
+                    foreach ($u in [regex]::Matches($Matches[2], $urlRe)) { & $add $u.Groups[1].Value $k }
+                }
+            }
+            continue
+        }
+        $rows = @()
+        foreach ($ln in $text) {
+            if (-not $ln.Trim() -or $ln.TrimStart().StartsWith("#")) { $rows += ,$null; continue }
+            $ind = $ln.Length - $ln.TrimStart(' ').Length; $s = $ln.Trim(); $item = $false
+            if ($s.StartsWith("- ")) { $item = $true; $s = $s.Substring(2).TrimStart(); $ind += 2 }
+            $key = $null; $val = $s
+            if ($s -notmatch '^https?:' -and $s -match '^([^:\s][^:]*?):(?:\s+(.*))?$') { $key = $Matches[1].Trim().Trim('"', "'"); $val = "$($Matches[2])".Trim() }
+            $rows += ,@($ind, $key, $val, $item)
+        }
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            $r = $rows[$i]
+            if (-not $r -or -not $r[2]) { continue }
+            foreach ($u in [regex]::Matches($r[2], $urlRe)) {
+                $ind = $r[0]; $name = $null; $model = $null
+                for ($j = $i; $j -ge 0; $j--) {
+                    $q = $rows[$j]; if (-not $q) { continue }
+                    if ($q[0] -lt $ind) { break }
+                    if ($q[0] -eq $ind) {
+                        if (@("name","label","id","title") -contains $q[1] -and $q[2] -and -not $name) { $name = $q[2].Trim('"', "'") }
+                        if (@("model","default") -contains $q[1] -and $q[2] -and -not $model) { $model = $q[2].Trim('"', "'") }
+                        if ($q[3]) { break }
+                    }
+                }
+                for ($j = $i + 1; $j -lt $rows.Count; $j++) {
+                    $q = $rows[$j]; if (-not $q) { continue }
+                    if ($q[0] -lt $ind -or ($q[0] -eq $ind -and $q[3])) { break }
+                    if ($q[0] -eq $ind) {
+                        if (@("name","label","id","title") -contains $q[1] -and $q[2] -and -not $name) { $name = $q[2].Trim('"', "'") }
+                        if (@("model","default") -contains $q[1] -and $q[2] -and -not $model) { $model = $q[2].Trim('"', "'") }
+                    }
+                }
+                $path = @(); $lvl = $ind
+                for ($j = $i - 1; $j -ge 0; $j--) {
+                    $q = $rows[$j]
+                    if ($q -and $q[0] -lt $lvl -and $q[1]) { $path = @($q[1]) + $path; $lvl = $q[0]; if ($lvl -eq 0) { break } }
+                }
+                $label = $name
+                if (-not $label) { if ($path.Count) { $label = $path -join "." } else { $label = "$($r[1])" } }
+                if ($label -eq "model") { $label = "main model" }
+                if ($model -and -not $label.Contains($model)) { $label += " (" + ($model -split '/')[-1] + ")" }
+                & $add $u.Groups[1].Value $label
+            }
+        }
+    }
+    $cands = New-Object System.Collections.ArrayList
+    if ($last) {
+        $lu = $last; if ($lu -notmatch '://') { $lu = "http://$lu" }
+        $m = [regex]::Match($lu, $urlRe)
+        if ($m.Success) {
+            $k = $m.Groups[1].Value.ToLower(); $labels = @("your last install")
+            if ($found.Contains($k)) { $labels += $found[$k].labels; $found.Remove($k) }
+            [void]$cands.Add([pscustomobject]@{ addr = $last; labels = ($labels -join ", "); ok = $false; note = "" })
+        }
+    }
+    foreach ($e in $found.Values) { [void]$cands.Add([pscustomobject]@{ addr = "http://$($e.host):8090"; labels = (($e.labels) -join ", "); ok = $false; note = "" }) }
+    if ($cands.Count -eq 0) { return @() }
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromSeconds(3)
+    $tasks = @(); foreach ($c in $cands) { $tasks += $client.GetStringAsync($c.addr.TrimEnd('/') + "/status") }
+    for ($i = 0; $i -lt $cands.Count; $i++) {
+        $c = $cands[$i]; $c.note = "no HMMS helper answering yet"
+        try {
+            if ($tasks[$i].Wait(4000) -and $tasks[$i].Status -eq "RanToCompletion") {
+                $d = $tasks[$i].Result | ConvertFrom-Json
+                $names = @($d.models | ForEach-Object { if ($_.short) { $_.short } else { $_.name } })
+                $eng = "MLX"; if ($d.engine) { $eng = $d.engine }
+                $c.ok = $true
+                $c.note = "HMMS ready: $eng, $($names.Count) model$(if ($names.Count -ne 1) { 's' })"
+                if ($names.Count) { $c.note += " (" + (($names | Select-Object -First 3) -join ", ") + $(if ($names.Count -gt 3) { ", ..." }) + ")" }
+            }
+        } catch {}
+    }
+    $client.Dispose()
+    return $cands.ToArray()
+}
+
+# ---- pick the server, then check it answers ----
 Write-Host ""
 Write-Host "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
 while ($true) {
+    Write-Host "  Checking the model servers in your Hermes settings..."
+    $cands = @(Get-Servers $hfiles $lastServer)
     $in = $null
-    if ($guess) {
-        Write-Host "  Suggested helper address ($source):"
-        Write-Host "    $guess" -ForegroundColor White
-        if (YesNo "  Use this address?" $true) { $in = $guess }
+    if ($cands.Count) {
+        $n = $cands.Count + 1; $def = 1
+        for ($i = $cands.Count - 1; $i -ge 0; $i--) { if ($cands[$i].ok) { $def = $i + 1 } }
+        Write-Host ""
+        Write-Host "  Which model server should the widget show?"
+        for ($i = 0; $i -lt $cands.Count; $i++) {
+            $c = $cands[$i]
+            Write-Host ("    {0}) " -f ($i + 1)) -NoNewline
+            Write-Host $c.labels -ForegroundColor White -NoNewline
+            Write-Host "  -  $($c.addr)  -  " -NoNewline
+            Write-Host $c.note -ForegroundColor $(if ($c.ok) { "Green" } else { "Yellow" })
+        }
+        Write-Host "    $n) Enter an address manually"
+        $choice = Ask "  Choose 1-$n" "$def"
+        $num = 0
+        if (-not [int]::TryParse($choice, [ref]$num) -or $num -lt 1 -or $num -gt $n) { Write-Host "  Type a number from 1 to $n." -ForegroundColor Yellow; continue }
+        if ($num -lt $n) { $in = $cands[$num - 1].addr }
+    } else {
+        Write-Host "  No model server addresses were found in Hermes's settings."
     }
     if (-not $in) {
-        $in = Read-Host "  Type the helper address (for example: http://my-mac.local:8090)"
+        $in = Read-Host "  Type the helper address (for example: http://my-mac.local:8090 or 192.168.1.20)"
         if ([string]::IsNullOrWhiteSpace($in)) { continue }
     }
     $server = Normalize $in
@@ -90,9 +213,8 @@ while ($true) {
         break
     } catch {
         Write-Host "  Can't reach $server/status ($($_.Exception.Message))" -ForegroundColor Yellow
-        Write-Host "  Is the HMMS server part installed on the machine running your models? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
-        if (-not (YesNo "  Type a different address?" $true)) { break }
-        $guess = $null
+        Write-Host "  Install the HMMS server part on that machine first: https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
+        if (-not (YesNo "  Pick a different one?" $true)) { break }
     }
 }
 
