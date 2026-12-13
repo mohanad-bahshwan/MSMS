@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# HMMS (Hermes MLX Model Status): the server part, for the machine that runs your models.
+# MSMS (Model Server Memory Status): the server part, for the machine that runs your models.
 # Model servers: MLX (mlx_lm.server) or llama.cpp (llama-server).
 #   macOS (Apple Silicon: MLX or llama.cpp; Intel: llama.cpp)  -> launch agents
 #   Linux (NVIDIA CUDA or CPU)                                  -> systemd user services
-#   Linux without systemd (WSL, containers, ...)                -> the HMMS helper supervises the server itself
+#   Linux without systemd (WSL, containers, ...)                -> the MSMS helper supervises the server itself
 #   Windows with llama.cpp                                      -> use server/install.ps1 instead
 #
-#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash
 #   (add  -s -- --llamacpp  or  -s -- --mlx  to skip the question)
 # Uninstall (puts back the service it replaced, if any):
-#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.sh | bash -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash -s -- --uninstall
 #
 # Installs into ~/.hmms:
-#   status_server.py       the HMMS helper (port 8090) the widgets talk to
+#   status_server.py       the MSMS helper (port 8090) the widgets talk to
 #   mlx_server_wrapped.py  (MLX) runs mlx_lm.server unchanged and records which model is loaded, load progress,
 #                          prompt reading / writing speed, and refuses models too big for this machine
 set -euo pipefail
-RAW="https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+RAW="https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 HM="$HOME/.hmms"
 OS="$(uname -s)"; ARCH="$(uname -m)"
 TTY=/dev/tty
@@ -89,13 +89,13 @@ if [ "$UNINSTALL" = y ]; then
     if command -v crontab >/dev/null; then (crontab -l 2>/dev/null | grep -v "$HM/start.sh") | crontab - 2>/dev/null || true; fi
   fi
   rm -rf "$HM"
-  say "HMMS server part removed."
+  say "MSMS server part removed."
   exit 0
 fi
 
 say ""
-say "  \033[36mHMMS  -  Hermes MLX Model Status  (server part)\033[0m"
-say "  Runs your model server (MLX or llama.cpp) through HMMS and starts the helper the widgets talk to."
+say "  \033[36mMSMS  -  Model Server Memory Status  (server part)\033[0m"
+say "  Runs your model server (MLX or llama.cpp) through MSMS and starts the helper the widgets talk to."
 say ""
 
 PYTHON_ANY="$(command -v python3 || echo /usr/bin/python3)"
@@ -369,7 +369,7 @@ while :; do
   else say "  Type a number from 1 to $NIP."; fi
 done
 PORT=$(ask "  $NAME server port" "${PORT:-8080}")
-HPORT=$(ask "  HMMS helper port" "8090")
+HPORT=$(ask "  MSMS helper port" "8090")
 [ "$ENGINE" = llamacpp ] && EXTRA=$(ask "  Extra llama-server options (e.g. -ngl 99 -c 8192), Enter for none" "$EXTRA")
 LOCAL="$HOST"; REACH="$HOST"
 case "$HOST" in 0.0.0.0|::|"[::]") LOCAL=127.0.0.1; REACH=$(hostname) ;; esac
@@ -413,7 +413,7 @@ ANYDEF=n
 for c in "$NOW_A" "$NOW_C" "$NOW_T"; do [ -n "$c" ] && [ "$c" != 000 ] && ANYDEF=y; done
 [ "$SVC_OLD" != "[]" ] && [ -n "$(printf '%s' "$SVC_OLD" | tr -d '[:space:][]')" ] && ANYDEF=y
 say ""
-say "  HMMS can also show Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill."
+say "  MSMS can also show Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill."
 if yesno "  Do you also run any of these on this computer: A1111 / Forge, ComfyUI or SillyTavern?" "$ANYDEF"; then
   for K in a1111 comfyui sillytavern; do
     case $K in
@@ -439,7 +439,7 @@ if yesno "  Do you also run any of these on this computer: A1111 / Forge, ComfyU
       if [ "$CODE" = 200 ]; then say "    \033[32m$N answers at $U\033[0m"; break; fi
       if [ "$K" = a1111 ] && [ -n "$CODE" ] && [ "$CODE" != 000 ]; then
         say "    \033[33mA1111 answers, but its API is off. Start it with --api (COMMANDLINE_ARGS in webui-user.sh),\033[0m"
-        say "    \033[33mor HMMS can only list the models, not see or switch the loaded one.\033[0m"
+        say "    \033[33mor MSMS can only list the models, not see or switch the loaded one.\033[0m"
         break
       fi
       [ -n "$CODE" ] && [ "$CODE" != 000 ] && break
@@ -486,7 +486,7 @@ json.dump([{"kind": a[i], "name": a[i + 1], "url": a[i + 2], "models_dir": a[i +
 # ======================= take over the existing service (kept as a backup) =======================
 if [ -n "$EXISTING" ]; then
   say ""
-  say "  HMMS will run $NAME in place of $(basename "$EXISTING") (same settings)."
+  say "  MSMS will run $NAME in place of $(basename "$EXISTING") (same settings)."
   if yesno "  Replace it? (your original is kept and restored on uninstall)" y; then
     if [ "$OS" = Darwin ]; then agent_out "$(basename "$EXISTING" .plist)"
     else systemctl --user disable --now "$(basename "$EXISTING")" 2>/dev/null || true; fi
@@ -563,7 +563,7 @@ if [ "$MANAGER" = systemd ]; then
 "; done
   cat > "$SU/$SRV_UNIT" <<EOF
 [Unit]
-Description=HMMS: $NAME model server
+Description=MSMS: $NAME model server
 After=network-online.target
 
 [Service]
@@ -578,7 +578,7 @@ WantedBy=default.target
 EOF
   cat > "$SU/$HELPER_UNIT" <<EOF
 [Unit]
-Description=HMMS: helper the widgets talk to
+Description=MSMS: helper the widgets talk to
 After=network-online.target
 
 [Service]
@@ -605,10 +605,10 @@ fi
 
 # ======================= start: supervisor (no service manager) =======================
 if [ "$MANAGER" = supervisor ]; then
-  say "  No systemd here: the HMMS helper will run $NAME itself and restart it if it stops."
+  say "  No systemd here: the MSMS helper will run $NAME itself and restart it if it stops."
   {
     echo '#!/usr/bin/env bash'
-    echo "# Starts the HMMS helper, which starts and supervises the $NAME server (HMMS_MANAGER=supervisor)."
+    echo "# Starts the MSMS helper, which starts and supervises the $NAME server (HMMS_MANAGER=supervisor)."
     echo "pkill -f '$HM/status_server.py' 2>/dev/null"
     echo "sleep 1"
     printf 'cd %q && env' "$HM"
@@ -618,7 +618,7 @@ if [ "$MANAGER" = supervisor ]; then
   chmod +x "$HM/start.sh"
   "$HM/start.sh"
   if command -v crontab >/dev/null; then
-    if yesno "  Start HMMS and $NAME automatically at boot (adds an @reboot line to your crontab)?" y; then
+    if yesno "  Start MSMS and $NAME automatically at boot (adds an @reboot line to your crontab)?" y; then
       (crontab -l 2>/dev/null | grep -v "$HM/start.sh"; echo "@reboot $HM/start.sh") | crontab -
     fi
   else
@@ -638,7 +638,7 @@ for i in $(seq 1 120); do
   printf "."; sleep 2
 done
 say ""
-if [ -n "$OK" ]; then say "  \033[32mHMMS server part is running ($NAME, $MANAGER).\033[0m"
+if [ -n "$OK" ]; then say "  \033[32mMSMS server part is running ($NAME, $MANAGER).\033[0m"
 else say "  \033[33mInstalled, but it isn't live yet (a first MLX run downloads the model; big models take a while).\033[0m"
      say "  Logs: $LOG and $HM/helper.log"; fi
 if [ "${LMODE:-}" = router ] && [ -n "$S" ]; then
@@ -647,7 +647,7 @@ if [ "${LMODE:-}" = router ] && [ -n "$S" ]; then
 fi
 say ""
 say "  Point Hermes at:      http://$REACH:$PORT/v1"
-say "  HMMS helper address:  http://$REACH:$HPORT"
+say "  MSMS helper address:  http://$REACH:$HPORT"
 say ""
 say "  Now, on each machine where you use Hermes, run ONE line:"
 say "    Windows (PowerShell):  irm $RAW/clients/windows/install.ps1 | iex"

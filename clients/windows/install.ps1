@@ -1,11 +1,11 @@
-# HMMS (Hermes MLX Model Status) installer for Windows. Run it on the PC where you use Hermes:
-#   irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/windows/install.ps1 | iex
+# MSMS (Model Server Memory Status) installer for Windows. Run it on the PC where you use Hermes:
+#   irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/windows/install.ps1 | iex
 # Uninstall:
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/windows/install.ps1))) -Uninstall
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/windows/install.ps1))) -Uninstall
 param([switch]$Uninstall)
 & {   # own scope: nothing leaks into your PowerShell session when run through iex
 $ErrorActionPreference = "Stop"
-$RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+$RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $dir     = Join-Path $env:LOCALAPPDATA "HMMS"
 $cfgDir  = Join-Path $env:APPDATA "HMMS"
 $cfgPath = Join-Path $cfgDir "config.json"
@@ -47,12 +47,12 @@ if ($Uninstall) {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item $cfgDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Legacy
-    Write-Host "HMMS removed."
+    Write-Host "MSMS removed."
     return
 }
 
 Write-Host ""
-Write-Host "  HMMS  -  Hermes MLX Model Status" -ForegroundColor Cyan
+Write-Host "  MSMS  -  Model Server Memory Status" -ForegroundColor Cyan
 Write-Host "  Live / loading / offloaded LEDs for the models on your MLX or llama.cpp server"
 Write-Host ""
 
@@ -75,7 +75,7 @@ if (Test-Path $cfgPath) {
     } catch {}
 }
 
-# Every model server address in Hermes's settings (plus the last install), each checked for the HMMS helper.
+# Every model server address in Hermes's settings (plus the last install), each checked for the MSMS helper.
 function Get-Servers($files, $last) {
     $skip = @("openrouter.ai","openai.com","anthropic.com","nousresearch.com","googleapis.com","google.com","groq.com","together.xyz",
         "together.ai","deepseek.com","mistral.ai","x.ai","fireworks.ai","huggingface.co","github.com","githubusercontent.com",
@@ -166,14 +166,14 @@ function Get-Servers($files, $last) {
     $client.Timeout = [TimeSpan]::FromSeconds(3)
     $tasks = @(); foreach ($c in $cands) { $tasks += $client.GetStringAsync($c.addr.TrimEnd('/') + "/status") }
     for ($i = 0; $i -lt $cands.Count; $i++) {
-        $c = $cands[$i]; $c.note = "no HMMS helper answering yet"
+        $c = $cands[$i]; $c.note = "no MSMS helper answering yet"
         try {
             if ($tasks[$i].Wait(4000) -and $tasks[$i].Status -eq "RanToCompletion") {
                 $d = $tasks[$i].Result | ConvertFrom-Json
                 $names = @($d.models | ForEach-Object { if ($_.short) { $_.short } else { $_.name } })
                 $eng = "MLX"; if ($d.engine) { $eng = $d.engine }
                 $c.ok = $true
-                $c.note = "HMMS ready: $eng, $($names.Count) model$(if ($names.Count -ne 1) { 's' })"
+                $c.note = "MSMS ready: $eng, $($names.Count) model$(if ($names.Count -ne 1) { 's' })"
                 if ($names.Count) { $c.note += " (" + (($names | Select-Object -First 3) -join ", ") + $(if ($names.Count -gt 3) { ", ..." }) + ")" }
             }
         } catch {}
@@ -190,7 +190,7 @@ function Name-Of($label, $addr) {
     return $n
 }
 Write-Host ""
-Write-Host "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
+Write-Host "  MSMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
 while ($true) {
     Write-Host "  Checking the model servers in your Hermes settings..."
     $cands = @(Get-Servers $hfiles $lastServer)
@@ -264,7 +264,7 @@ while ($true) {
         }
     }
     if ($missList.Count) {
-        Write-Host "  Install the HMMS server part on that machine first: https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
+        Write-Host "  Install the MSMS server part on that machine first: https://github.com/mohanad-bahshwan/MSMS#1-on-the-machine-running-your-models"
         if (YesNo "  Keep the one(s) that didn't answer anyway? (their pill shows 'unreachable' until the helper is installed)" $false) {
             foreach ($e in $missList) { [void]$okList.Add($e) }
         }
@@ -313,8 +313,8 @@ $sh.TargetPath = $ps; $sh.Arguments = $arg; $sh.WorkingDirectory = $dir; $sh.Win
 Start-Process $ps -ArgumentList $arg -WindowStyle Hidden
 
 Write-Host ""
-if ($follow) { Write-Host "  Installed. HMMS starts at login and shows itself whenever Hermes runs." -ForegroundColor Green }
-else { Write-Host "  Installed. HMMS starts at login and is showing now." -ForegroundColor Green }
+if ($follow) { Write-Host "  Installed. MSMS starts at login and shows itself whenever Hermes runs." -ForegroundColor Green }
+else { Write-Host "  Installed. MSMS starts at login and is showing now." -ForegroundColor Green }
 Write-Host "  Run the same line again to change these answers or to update."
 Write-Host ""
 }

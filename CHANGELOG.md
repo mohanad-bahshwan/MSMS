@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.0
+
+- **HMMS is now MSMS: Model Server Memory Status.** It long outgrew "Hermes MLX Model Status": it shows and controls MLX, llama.cpp, A1111 / Forge, ComfyUI and SillyTavern. New repo address: github.com/mohanad-bahshwan/MSMS (the old one redirects).
+- Existing installs keep their folders and settings (`HMMS` / `.hmms` folder names stay, so nothing moves) and update through the **Update available** button as usual.
+
 ## 1.7.0
 
 - **One segment per server.** With A1111 / ComfyUI / SillyTavern set up, the pill shows every server side by side, each with a status light (green: model in memory, blue: loading, amber: running with nothing loaded, red: offline), models in memory / installed (`1/4`, or "no models"), and a dot per model. A busy server shows `45%` / `31 t/s` even when folded.

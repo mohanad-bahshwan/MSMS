@@ -1,5 +1,5 @@
-# HMMS (Hermes MLX Model Status) - always-on-top LED pill for the models on your MLX or llama.cpp server.
-#   https://github.com/mohanad-bahshwan/HMMS
+# MSMS (Model Server Memory Status) - always-on-top LED pill for the models on your MLX or llama.cpp server.
+#   https://github.com/mohanad-bahshwan/MSMS
 #   Click a model        -> menu: Load / Offload / Hide (the server holds one model at a time)
 #   Loading              -> LED and pill flash blue, faster as the weights come in; green flash = locked and loaded
 #   Power button / right-click -> Restart / Stop / Start the server, choose which models to show
@@ -10,8 +10,8 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.7.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
-$REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+$VERSION = "1.8.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Net.Http
@@ -98,7 +98,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
 [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="HMMS" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Title="MSMS" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Grid Margin="18,10,18,22">
@@ -147,7 +147,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
       </StackPanel>
     </Border>
     <Border x:Name="Tab" Visibility="Collapsed" Width="26" Height="46" CornerRadius="14,0,0,14" BorderThickness="1,1,0,1"
-            HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="Hand" ToolTip="Show HMMS">
+            HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="Hand" ToolTip="Show MSMS">
       <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
           <GradientStop Color="#F2232429" Offset="0"/>

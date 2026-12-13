@@ -1,4 +1,4 @@
-"""HMMS: starts mlx_lm.server unchanged (same arguments, same port) and adds, for the HMMS widgets.
+"""MSMS: starts mlx_lm.server unchanged (same arguments, same port) and adds, for the MSMS widgets.
 Works wherever MLX runs: Apple Silicon (Metal), Linux with NVIDIA (CUDA), Linux CPU.
   - state.json: which model is loading / loaded, with live load progress (bytes in memory)
   - desired.json: the model to bring back on restart ({"model": null} = start empty, i.e. offloaded)

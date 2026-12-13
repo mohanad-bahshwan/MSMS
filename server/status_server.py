@@ -1,5 +1,5 @@
-"""HMMS helper: reports and controls the models of a local model server for the HMMS widgets.
-Backends: MLX (mlx_lm.server, through the HMMS wrapper) and llama.cpp (llama-server, router or single-model mode).
+"""MSMS helper: reports and controls the models of a local model server for the MSMS widgets.
+Backends: MLX (mlx_lm.server, through the MSMS wrapper) and llama.cpp (llama-server, router or single-model mode).
 Runs on macOS, Linux and Windows (Python 3.8+, standard library only).
 
 GET  /status                     live state of every installed model
@@ -20,7 +20,7 @@ Settings (environment, set by the services server/install.sh creates):
   HMMS_SERVER_URL    the model server address (HMMS_MLX_URL also works)        default http://<HMMS_HOST>:8080
   HMMS_MODELS_DIR    llama.cpp: folder of .gguf files (for model sizes)
   HMMS_MANAGER       what runs the model server: launchd | systemd | supervisor | none
-                     (none: you run it yourself; HMMS only watches)          default launchd on macOS, systemd on Linux,
+                     (none: you run it yourself; MSMS only watches)          default launchd on macOS, systemd on Linux,
                                                                                supervisor on Windows
   HMMS_MLX_LABEL     launchd label of the MLX server agent                      default io.hmms.mlxserver
   HMMS_MLX_UNIT      systemd user unit of the MLX server                        default hmms-mlx.service
@@ -220,12 +220,12 @@ class Supervisor:
             self._spawn()
 
 class NoManager:
-    """You start the model server yourself; HMMS only watches it."""
+    """You start the model server yourself; MSMS only watches it."""
     controls = False
     def running(self):
         return True
     def start(self):
-        raise RuntimeError("HMMS doesn't control this server")
+        raise RuntimeError("MSMS doesn't control this server")
     stop = restart = start
 
 def make_manager():
@@ -402,7 +402,7 @@ def start_action(kind, model_id=None):
             threading.Thread(target=_run_cmd, args=("Offload", MANAGER.restart, f"{name} offloaded"), daemon=True).start()
             return 202, True, f"Offloading {name}"
         if kind in ("restart", "stop", "start") and not getattr(MANAGER, "controls", True):
-            return 409, False, f"HMMS doesn't control this {ENGINE} server (you start it yourself)"
+            return 409, False, f"MSMS doesn't control this {ENGINE} server (you start it yourself)"
         if kind == "restart":
             fn, msg = MANAGER.restart, f"Restarting {ENGINE}"
         elif kind == "stop":
@@ -678,7 +678,7 @@ def lc_action(kind, model_id):
         return 202, True, f"{verb} {name}"
     # single-model mode: the only way to change what's loaded is to stop / start the server
     if not controls:
-        return 409, False, ("This llama-server runs one model and HMMS doesn't control it. "
+        return 409, False, ("This llama-server runs one model and MSMS doesn't control it. "
                             "Run llama-server in router mode (no -m, use --models-dir) to switch models")
     if kind == "offload":
         if not service_loaded():
@@ -797,7 +797,7 @@ def a1111_poll(svc):
                 svc["unloaded"] = False          # generating means a model is in memory
         snap.update(can_load=True, can_unload=True)
     elif up:
-        snap["message"] = "Start A1111 with --api so HMMS can see and switch its models"
+        snap["message"] = "Start A1111 with --api so MSMS can see and switch its models"
     snap.update(up=up, names=names, current=current)
     return snap
 

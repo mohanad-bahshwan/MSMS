@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""HMMS (Hermes MLX Model Status) for Linux: an always-on-top LED pill for the models on your MLX or llama.cpp server.
-https://github.com/mohanad-bahshwan/HMMS
+"""MSMS (Model Server Memory Status) for Linux: an always-on-top LED pill for the models on your MLX or llama.cpp server.
+https://github.com/mohanad-bahshwan/MSMS
 
   Click a model            -> menu: Load / Offload / Hide (full name in the menu header)
   Hover a model            -> its full name slides out under the pill
@@ -14,8 +14,8 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.7.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
-REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+VERSION = "1.8.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
 POLL = 1.0
@@ -954,7 +954,7 @@ class Shell:
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         win = self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        win.set_title("HMMS"); win.set_decorated(False); win.set_app_paintable(True)
+        win.set_title("MSMS"); win.set_decorated(False); win.set_app_paintable(True)
         win.set_keep_above(True); win.set_skip_taskbar_hint(True); win.set_skip_pager_hint(True)
         # DOCK keeps it above everything and lets it slide past the screen edge; HMMS_HINT=utility if your desktop misbehaves
         hint = Gdk.WindowTypeHint.UTILITY if os.environ.get("HMMS_HINT") == "utility" else Gdk.WindowTypeHint.DOCK
@@ -1356,7 +1356,7 @@ class Shell:
                 except Exception:
                     body = {"ok": False, "message": f"Error {e.code}"}
             except Exception:
-                body = {"ok": False, "message": "Couldn't reach the HMMS helper"}
+                body = {"ok": False, "message": "Couldn't reach the MSMS helper"}
             msg = body.get("message", "")
             self.GLib.idle_add(lambda: (self.w.toast(msg + ("…" if body.get("ok") else ""), "warn" if body.get("ok") else "err"), False)[1])
         threading.Thread(target=run, daemon=True).start()

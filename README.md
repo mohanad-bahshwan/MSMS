@@ -1,8 +1,10 @@
-# HMMS: Hermes MLX Model Status
+# MSMS: Model Server Memory Status
 
-An always-on-top LED pill that shows, live, which of your local models is ready to chat, loading, or offloaded. It works with **[MLX](https://github.com/ml-explore/mlx-lm)** (`mlx_lm.server`) and **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (`llama-server`), and it's made for people who chat with those models through [Hermes Agent](https://github.com/NousResearch/hermes-agent), on the same machine or from another one.
+An always-on-top LED pill that shows, live, which models are in memory on every AI server you run: loaded, loading, or offloaded, and lets you load and unload them. It works with **[MLX](https://github.com/ml-explore/mlx-lm)** (`mlx_lm.server`), **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (`llama-server`), **Stable Diffusion** (A1111 / Forge), **ComfyUI** and **SillyTavern**, on the same machine or from another one. If you use [Hermes Agent](https://github.com/NousResearch/hermes-agent), it finds your servers in Hermes's settings and appears while Hermes runs.
 
-![HMMS in every state](docs/preview.png)
+*Formerly **HMMS** (Hermes MLX Model Status). Old links and installs keep working; they update to MSMS by themselves.*
+
+![MSMS in every state](docs/preview.png)
 
 - 🟢 **Green: LIVE.** The model is loaded and can reply.
 - 🔵 **Blue, flashing faster and faster: LOADING ("revving up").** A bar fills as the weights reach memory, then the pill double-flashes green: locked and loaded.
@@ -28,7 +30,7 @@ The server and the widget can be on the same machine or on different ones.
 <p align="center"><img src="docs/where-to-run.svg" alt="Step 1 runs on the computer with your models (llama.cpp or MLX); Step 2 runs on the computer with Hermes, where the pill shows up" width="900"></p>
 
 **What you need first:**
-1. **A machine that runs your models** with MLX (`mlx-lm`) or llama.cpp (`llama-server`). HMMS shows the models on this machine. The installers can install either one for you.
+1. **A machine that runs your models** with MLX (`mlx-lm`) or llama.cpp (`llama-server`). MSMS shows the models on this machine. The installers can install either one for you.
 2. **A private network between your PC and that machine**, e.g. [Tailscale](https://tailscale.com) or the same home network. If they're the same machine, there's nothing to set up.
 3. *(Optional)* **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** on your PC. With it, the pill appears only while Hermes runs; without it, the pill is always shown.
 
@@ -39,13 +41,13 @@ The server and the widget can be on the same machine or on different ones.
 Mac or Linux (Terminal), for MLX or llama.cpp:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash
 ```
 
 Windows with llama.cpp (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.ps1 | iex
+irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.ps1 | iex
 ```
 
 **Step 2: on each PC where you chat**, pick yours:
@@ -53,13 +55,13 @@ irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/windows/install.ps1 | iex
+irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/windows/install.ps1 | iex
 ```
 
 Linux (terminal):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/linux/install.sh | bash
 ```
 
 The installer finds **every** model server address in Hermes's settings (main model, custom providers, fallbacks, ...), checks which ones already answer, and shows a numbered list. Then it installs and starts the widget.
@@ -96,7 +98,7 @@ Details for each step are in [Install](#install) below.
 ┌──────────────────────┐   your private    ┌──────────────────────────────────────────┐
 │ Hermes ──────────────┼───── network ─────┼─▶ mlx_lm.server or llama-server :8080    │
 │                      │  (Tailscale/LAN)  │                                          │
-│ HMMS widget ─────────┼───────────────────┼─▶ HMMS helper   :8090                     │
+│ MSMS widget ─────────┼───────────────────┼─▶ MSMS helper   :8090                     │
 └──────────────────────┘                   └──────────────────────────────────────────┘
 ```
 
@@ -104,9 +106,9 @@ With **llama.cpp**, the helper reads `llama-server`'s own API: `/health`, `/mode
 
 With **MLX**:
 
-- **HMMS wrapper** (`server/mlx_server_wrapped.py`) starts `mlx_lm.server` **unchanged**, with the same model, address and port, so Hermes needs no changes. It records which model is loaded, load progress, prompt reading % and writing speed. It also refuses models too big for the machine's model memory (unified memory on Apple Silicon, GPU memory on NVIDIA, RAM on CPU) instead of letting the server crash with an out-of-memory error.
-- **HMMS helper** (`server/status_server.py`) reports all of that on port 8090 and carries out Load / Offload / Restart / Stop / Start. It's the same file for MLX and llama.cpp, standard-library Python only.
-- **HMMS widget** (`clients/`) polls the helper once a second and draws the pill.
+- **MSMS wrapper** (`server/mlx_server_wrapped.py`) starts `mlx_lm.server` **unchanged**, with the same model, address and port, so Hermes needs no changes. It records which model is loaded, load progress, prompt reading % and writing speed. It also refuses models too big for the machine's model memory (unified memory on Apple Silicon, GPU memory on NVIDIA, RAM on CPU) instead of letting the server crash with an out-of-memory error.
+- **MSMS helper** (`server/status_server.py`) reports all of that on port 8090 and carries out Load / Offload / Restart / Stop / Start. It's the same file for MLX and llama.cpp, standard-library Python only.
+- **MSMS widget** (`clients/`) polls the helper once a second and draws the pill.
 
 ## Install
 
@@ -115,46 +117,46 @@ With **MLX**:
 **Mac or Linux** (MLX or llama.cpp; it asks which, or add `-s -- --llamacpp` / `-s -- --mlx`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash
 ```
 
 **Windows** (llama.cpp):
 
 ```powershell
-irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.ps1 | iex
+irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.ps1 | iex
 ```
 
-| System | How HMMS keeps the model server running |
+| System | How MSMS keeps the model server running |
 |---|---|
 | macOS | launch agents `io.hmms.mlxserver` or `io.hmms.llamaserver`, and `io.hmms.helper` |
 | Linux with systemd | user services `hmms-mlx.service` or `hmms-llama.service`, and `hmms-helper.service` (it offers to keep them running after logout) |
-| Linux without systemd (WSL, containers) | the HMMS helper runs the server itself and restarts it if it stops; an `@reboot` crontab line starts it at boot |
-| Windows | the HMMS helper runs `llama-server` itself (hidden, restarted if it stops); a Startup shortcut starts it at login |
+| Linux without systemd (WSL, containers) | the MSMS helper runs the server itself and restarts it if it stops; an `@reboot` crontab line starts it at boot |
+| Windows | the MSMS helper runs `llama-server` itself (hidden, restarted if it stops); a Startup shortcut starts it at login |
 
 - **Your existing setup:** if it finds an `mlx_lm.server` or `llama-server` already set up (a launch agent, a systemd unit or, on Windows, a running `llama-server`), it reuses its model, address, port and options. Any original service is kept as a backup.
 - **Missing software:** it offers to install what's missing. For MLX: a Python with `mlx-lm` (`mlx[cuda]` with an NVIDIA GPU, `mlx[cpu]` otherwise). For llama.cpp: `llama-server` with Homebrew or winget, plus Python 3 for the helper on Windows.
 - **llama.cpp router mode** (recommended): you pick a folder of `.gguf` files and how many models may be loaded at once. **Hermes must then name the model it wants**: the installer lists the names to put in Hermes's model setting.
 - **Questions:** it lists every address of the machine (Tailscale, LAN, all networks, this machine only) as numbered options, plus "Enter an address manually", then asks for the ports. On Windows, it offers to open those ports in Windows Firewall for your LAN and Tailscale only.
 - **When it's done,** it prints the address to give Hermes, plus the one-line installers for your PCs.
-- **Run it yourself instead (scripts, agents, your own launcher):** on Windows, answer **No** to "Let HMMS run llama-server?". HMMS then never starts, stops or restarts llama-server; it only watches the one you start, and asks just where that server answers. The pill shows live / loading / offloaded; in router mode you can still load and offload from the pill (through llama-server's own API). Re-run the installer to switch either way.
+- **Run it yourself instead (scripts, agents, your own launcher):** on Windows, answer **No** to "Let MSMS run llama-server?". MSMS then never starts, stops or restarts llama-server; it only watches the one you start, and asks just where that server answers. The pill shows live / loading / offloaded; in router mode you can still load and offload from the pill (through llama-server's own API). Re-run the installer to switch either way.
 
 ### 2. On each PC where you use Hermes
 
 **Windows** (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/windows/install.ps1 | iex
+irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/windows/install.ps1 | iex
 ```
 
 **Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/linux/install.sh | bash
 ```
 
 The installer:
 
-1. Reads Hermes's settings (`config.yaml` and `.env`) and lists **every** model server address in them, by name (e.g. `1) Venus`, `2) RTX`), each marked "HMMS ready" or "no HMMS helper answering yet". Pick a number, several numbers separated by commas (`1,3`) for one pill per server, or the last option to type an address manually. Cloud APIs (OpenRouter, OpenAI, ...) are left out.
+1. Reads Hermes's settings (`config.yaml` and `.env`) and lists **every** model server address in them, by name (e.g. `1) Venus`, `2) RTX`), each marked "MSMS ready" or "no MSMS helper answering yet". Pick a number, several numbers separated by commas (`1,3`) for one pill per server, or the last option to type an address manually. Cloud APIs (OpenRouter, OpenAI, ...) are left out.
 2. Checks the helper answers and lists your models.
 3. Asks whether to **show the widget only while Hermes runs** (default yes), and whether Hermes's always-on **gateway** counts as "running" (default no, so only the Hermes CLI or app you open counts).
 4. Installs the widget, sets it to start at login, and starts it.
@@ -179,7 +181,7 @@ To change your answers or update to the latest version, **run the same line agai
 
 | Key | Meaning |
 |---|---|
-| `server` | HMMS helper address, e.g. `http://my-mlx-box.tailnet.ts.net:8090` |
+| `server` | MSMS helper address, e.g. `http://my-mlx-box.tailnet.ts.net:8090` |
 | `follow_hermes` | `true`: show only while Hermes runs |
 | `hermes_gateway` | `true`: Hermes's background gateway counts as running |
 | `hidden` | model ids not shown in the pill |
@@ -192,7 +194,7 @@ To change your answers or update to the latest version, **run the same line agai
 | `HMMS_HOST` | `127.0.0.1` | address the helper listens on (same as the model server) |
 | `HMMS_PORT` | `8090` | helper port |
 | `HMMS_SERVER_URL` | `http://HMMS_HOST:8080` | the model server (`HMMS_MLX_URL` also works) |
-| `HMMS_MANAGER` | per system | what runs the model server: `launchd`, `systemd`, `supervisor` (the helper runs it), or `none` (you run it; HMMS only watches) |
+| `HMMS_MANAGER` | per system | what runs the model server: `launchd`, `systemd`, `supervisor` (the helper runs it), or `none` (you run it; MSMS only watches) |
 | `HMMS_SERVER_CMD_FILE` | `server-cmd.json` | `supervisor` mode: the server command, as a JSON list |
 | `HMMS_MODELS_DIR` | | llama.cpp: the `.gguf` folder (for model sizes) |
 | `HMMS_MODELS_MAX` | | llama.cpp router mode: `--models-max`, so the pill knows if loading one model unloads another |
@@ -205,16 +207,16 @@ Linux only: if your desktop won't keep the pill on top, or won't let you drag it
 
 ```bash
 # Server part on Mac / Linux (your original service is put back)
-curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash -s -- --uninstall
 # Linux widget
-curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/linux/install.sh | bash -s -- --uninstall
 ```
 
 ```powershell
 # Server part on Windows (llama.cpp)
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.ps1))) -Uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.ps1))) -Uninstall
 # Windows widget
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/windows/install.ps1))) -Uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/windows/install.ps1))) -Uninstall
 ```
 
 ## Security
@@ -227,10 +229,10 @@ The helper can **switch, stop and start** your models. Anyone who can reach port
 - **llama.cpp: Hermes gets "model not found"**: in router mode, Hermes's model setting must be one of the names in the pill (hover a model to see its full name).
 - **llama.cpp: no reading / writing light**: that comes from `llama-server`'s `/slots` endpoint. Don't start it with `--no-slots`.
 - **WSL**: by default, other machines can't reach WSL. Install Tailscale inside WSL, or turn on [mirrored networking](https://learn.microsoft.com/windows/wsl/networking#mirrored-mode-networking), and use that address.
-- **The pill doesn't appear with Hermes**: run the installer again and answer **No** to "only while Hermes runs" to confirm the widget works. Then [open an issue](https://github.com/mohanad-bahshwan/HMMS/issues) and say how you start Hermes.
+- **The pill doesn't appear with Hermes**: run the installer again and answer **No** to "only while Hermes runs" to confirm the widget works. Then [open an issue](https://github.com/mohanad-bahshwan/MSMS/issues) and say how you start Hermes.
 - **A model is "too big"** (MLX): weights larger than 70% of the model memory are refused to protect the server. Raise `HMMS_MEM_FRACTION` at your own risk.
 - **Logs**: `~/.hmms/mlx-server.log` or `~/.hmms/llama-server.log`, and `~/.hmms/helper.log` (with systemd also `journalctl --user -u hmms-mlx` or `-u hmms-llama`). On Windows: `%LOCALAPPDATA%\HMMS-Server\llama-server.log` and `helper.log`.
-- **New in 1.1 / 1.2**: the Linux MLX server, llama.cpp support and the Windows server installer have been tested in parts against simulated servers, but not yet end to end on real hardware. Please [report how it goes](https://github.com/mohanad-bahshwan/HMMS/issues).
+- **New in 1.1 / 1.2**: the Linux MLX server, llama.cpp support and the Windows server installer have been tested in parts against simulated servers, but not yet end to end on real hardware. Please [report how it goes](https://github.com/mohanad-bahshwan/MSMS/issues).
 
 ## Contributing
 

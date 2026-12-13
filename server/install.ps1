@@ -1,18 +1,18 @@
-# HMMS (Hermes MLX Model Status): the server part for Windows, for llama.cpp (llama-server).
+# MSMS (Model Server Memory Status): the server part for Windows, for llama.cpp (llama-server).
 # Run it in PowerShell on the Windows PC that runs llama.cpp:
-#   irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.ps1 | iex
 # Uninstall:
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/server/install.ps1))) -Uninstall
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.ps1))) -Uninstall
 #
 # Installs into %LOCALAPPDATA%\HMMS-Server:
-#   status_server.py  the HMMS helper (port 8090) the widgets talk to. It runs llama-server for you
+#   status_server.py  the MSMS helper (port 8090) the widgets talk to. It runs llama-server for you
 #                     (restarting it if it stops), or only watches one you start yourself.
 #   start.ps1         starts the helper; a Startup shortcut runs it at login.
 # The helper needs Python 3.8+ (standard library only). The installer offers to install Python and llama.cpp with winget.
 param([switch]$Uninstall)
 & {   # own scope: nothing leaks into your PowerShell session when run through iex
 $ErrorActionPreference = "Stop"
-$RAW   = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+$RAW   = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $dir   = Join-Path $env:LOCALAPPDATA "HMMS-Server"
 $lnk   = Join-Path ([Environment]::GetFolderPath("Startup")) "HMMS Server.lnk"
 $ps    = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -105,13 +105,13 @@ if ($Uninstall) {
     }
     Start-Sleep -Milliseconds 500
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
-    Say "HMMS server part removed. Start llama-server yourself again the way you did before."
+    Say "MSMS server part removed. Start llama-server yourself again the way you did before."
     return
 }
 
 Say ""
-Say "  HMMS  -  Hermes MLX Model Status  (server part, llama.cpp on Windows)" Cyan
-Say "  Runs your llama-server through HMMS and starts the helper the widgets talk to."
+Say "  MSMS  -  Model Server Memory Status  (server part, llama.cpp on Windows)" Cyan
+Say "  Runs your llama-server through MSMS and starts the helper the widgets talk to."
 Say ""
 
 # ======================= what we had before =======================
@@ -164,7 +164,7 @@ Say "  llama-server: $exe"
 # ======================= Python for the helper =======================
 $python = Find-Python
 if (-not $python) {
-    Say "  The HMMS helper needs Python 3 (nothing else)."
+    Say "  The MSMS helper needs Python 3 (nothing else)."
     if ((Get-Command winget -ErrorAction SilentlyContinue) -and (YesNo "  Install Python 3.12 now with winget?" $true)) {
         & winget install --id Python.Python.3.12 -e --scope user --accept-source-agreements --accept-package-agreements | Out-Host
         Refresh-Path
@@ -224,11 +224,11 @@ if ($top -or $prev) {
     $mDef = $true; if ($prev) { $mDef = [bool]$prev.managed }
     Say ""
     Say "  Who starts and stops llama-server?"
-    Say "    Yes = HMMS runs it: load, offload, restart and stop from the pill; it starts at login."
+    Say "    Yes = MSMS runs it: load, offload, restart and stop from the pill; it starts at login."
     if ($top -and -not ($prev -and $prev.managed)) { Say "          (closes the llama-server running now, PID $($top.ProcessId), and starts it the same way)" }
-    Say "    No  = you or your own scripts / agents keep starting it. HMMS only watches and never"
+    Say "    No  = you or your own scripts / agents keep starting it. MSMS only watches and never"
     Say "          starts, stops or restarts it. Pick this if something else already manages llama-server."
-    $managed = YesNo "  Let HMMS run llama-server?" $mDef
+    $managed = YesNo "  Let MSMS run llama-server?" $mDef
 }
 
 # ======================= address =======================
@@ -257,8 +257,8 @@ Say "  The address must be reachable from the machines running Hermes (a Tailsca
 Say "  Anyone who can reach it can see and switch your models, so don't use a public address."
 $nIp = $ipList.Count + 1
 while ($true) {
-    if ($managed) { Say "  Which address should llama-server and the HMMS helper listen on?" }
-    else { Say "  Which address should the HMMS helper listen on? Pick the one your Hermes computer can reach." }
+    if ($managed) { Say "  Which address should llama-server and the MSMS helper listen on?" }
+    else { Say "  Which address should the MSMS helper listen on? Pick the one your Hermes computer can reach." }
     for ($i = 0; $i -lt $ipList.Count; $i++) {
         Write-Host ("    {0}) " -f ($i + 1)) -NoNewline; Write-Host $ipList[$i] -ForegroundColor White -NoNewline; Write-Host "  -  $($lblList[$i])"
     }
@@ -306,7 +306,7 @@ if ($managed) {
     if ($serverUrl -match ':(\d+)$') { $port = $Matches[1] }
 }
 $hDef = "8090"; if ($prev -and $prev.hport) { $hDef = [string]$prev.hport }
-$hport = Ask "  HMMS helper port" $hDef
+$hport = Ask "  MSMS helper port" $hDef
 if ($managed) {
     $extraStr = Ask "  Extra llama-server options (e.g. -ngl 99 -c 8192), Enter for none" (($extra | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join " ")
     $extra = @(); if ($extraStr) { $extra = @(Split-Cmd $extraStr) }
@@ -352,7 +352,7 @@ $seen = @{}
 foreach ($k in $kinds) { $seen[$k.kind] = ((Url-Answers $k.url $k.probe) -gt 0) }
 $anyNow = ($seen.Values -contains $true) -or ($oldSvc.Count -gt 0)
 Say ""
-Say "  HMMS can also show Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill."
+Say "  MSMS can also show Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill."
 $services = New-Object System.Collections.ArrayList
 if (YesNo "  Do you also run any of these on this computer: A1111 / Forge, ComfyUI or SillyTavern?" $anyNow) {
     foreach ($k in $kinds) {
@@ -369,7 +369,7 @@ if (YesNo "  Do you also run any of these on this computer: A1111 / Forge, Comfy
             if ($code -eq 200) { Say "    $($k.name) answers at $u" Green; break }
             if ($k.kind -eq "a1111" -and $code -gt 0) {
                 Say "    A1111 answers, but its API is off. Add --api to COMMANDLINE_ARGS in webui-user.bat," Yellow
-                Say "    or HMMS can only list the models, not see or switch the loaded one." Yellow
+                Say "    or MSMS can only list the models, not see or switch the loaded one." Yellow
                 break
             }
             if ($code -gt 0) { break }
@@ -423,7 +423,7 @@ $settings = [ordered]@{ engine = "llamacpp"; llama = $exe; mode = $mode; model =
 $manager = "none"; if ($managed) { $manager = "supervisor" }
 $mmax = ""; if ($mode -eq "router") { $mmax = $modelsMax }
 $start = @"
-# Starts the HMMS helper (written by the HMMS server installer; run it again to change settings).
+# Starts the MSMS helper (written by the MSMS server installer; run it again to change settings).
 `$env:HMMS_BACKEND = 'llamacpp'
 `$env:HMMS_MANAGER = $(Q $manager)
 `$env:HMMS_HOST = $(Q $listen)
@@ -446,7 +446,7 @@ $sh.TargetPath = $ps
 $sh.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$startPath`""
 $sh.WorkingDirectory = $dir
 $sh.WindowStyle = 7
-$sh.Description = "HMMS server part (llama.cpp)"
+$sh.Description = "MSMS server part (llama.cpp)"
 $sh.Save()
 
 # ======================= firewall =======================
@@ -468,7 +468,7 @@ if ($managed -and $top) {
 & $ps -NoProfile -ExecutionPolicy Bypass -File $startPath
 
 Say ""
-if ($managed) { Write-Host -NoNewline "  Starting llama-server " } else { Write-Host -NoNewline "  Starting the HMMS helper " }
+if ($managed) { Write-Host -NoNewline "  Starting llama-server " } else { Write-Host -NoNewline "  Starting the MSMS helper " }
 $st = $null
 for ($i = 0; $i -lt 90; $i++) {
     try {
@@ -481,7 +481,7 @@ for ($i = 0; $i -lt 90; $i++) {
 }
 Say ""
 if ($st -and $st.server -eq "up") {
-    Say "  HMMS server part is running." Green
+    Say "  MSMS server part is running." Green
     $ids = @($st.models | ForEach-Object { $_.id })
     if ($mode -eq "router" -and $ids.Count -gt 0) {
         Say ""
@@ -489,21 +489,21 @@ if ($st -and $st.server -eq "up") {
         $ids | ForEach-Object { Say "    $_" }
     }
 } elseif (-not $managed -and $st) {
-    Say "  HMMS helper is running. It shows llama-server as '$($st.server)' until your llama-server answers at $serverUrl." Green
+    Say "  MSMS helper is running. It shows llama-server as '$($st.server)' until your llama-server answers at $serverUrl." Green
 } else {
     Say "  Installed, but llama-server isn't answering yet. Logs: $dir\llama-server.log and $dir\helper.log" Yellow
 }
 Say ""
 if ($managed) { Say "  Point Hermes at:      http://${reach}:$port/v1" }
-Say "  HMMS helper address:  http://${reach}:$hport"
+Say "  MSMS helper address:  http://${reach}:$hport"
 Say ""
 Say "  Now, on each machine where you use Hermes, run ONE line:"
 Say "    Linux:                 curl -fsSL $RAW/clients/linux/install.sh | bash"
 Say "    Windows (PowerShell):  irm $RAW/clients/windows/install.ps1 | iex"
 Say ""
 if (-not $managed) {
-    Say "  Watch only: HMMS never starts, stops or restarts llama-server; you and your scripts stay in charge." Yellow
-    if ($prev -and $prev.managed) { Say "  HMMS stopped the llama-server it used to run. Start llama-server your usual way (or let your scripts do it)." Yellow }
+    Say "  Watch only: MSMS never starts, stops or restarts llama-server; you and your scripts stay in charge." Yellow
+    if ($prev -and $prev.managed) { Say "  MSMS stopped the llama-server it used to run. Start llama-server your usual way (or let your scripts do it)." Yellow }
     if ($mode -eq "router") { Say "  In router mode you can still load / offload models from the pill (through llama-server's own API)." Yellow }
 }
 }

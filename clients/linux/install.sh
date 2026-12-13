@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# HMMS (Hermes MLX Model Status) installer for Linux. Run it on the machine where you use Hermes:
-#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash
+# MSMS (Model Server Memory Status) installer for Linux. Run it on the machine where you use Hermes:
+#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/linux/install.sh | bash
 # Uninstall:
-#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/linux/install.sh | bash -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/clients/linux/install.sh | bash -s -- --uninstall
 set -euo pipefail
-RAW="https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+RAW="https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DIR="$HOME/.local/share/hmms"
 APP="$HOME/.local/share/applications/hmms.desktop"
 AUTO="$HOME/.config/autostart/hmms.desktop"
@@ -21,11 +21,11 @@ yesno() { local a; printf '%s (%s) ' "$1" "$([ "$2" = y ] && echo Y/n || echo y/
           a="${a:-$2}"; case "$a" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac; }
 
 if [ "${1:-}" = "--uninstall" ]; then
-  stop_running; remove_legacy; rm -rf "$DIR" "$APP" "$AUTO" "$(dirname "$CFG")"; say "HMMS removed."; exit 0
+  stop_running; remove_legacy; rm -rf "$DIR" "$APP" "$AUTO" "$(dirname "$CFG")"; say "MSMS removed."; exit 0
 fi
 
 say ""
-say "  \033[36mHMMS  -  Hermes MLX Model Status\033[0m"
+say "  \033[36mMSMS  -  Model Server Memory Status\033[0m"
 say "  Live / loading / offloaded LEDs for the models on your MLX or llama.cpp server"
 say ""
 
@@ -44,7 +44,7 @@ if ! have_deps; then
   elif command -v pacman  >/dev/null; then CMD="sudo pacman -S --needed --noconfirm python-gobject python-cairo gtk3"
   elif command -v zypper  >/dev/null; then CMD="sudo zypper install -y python3-gobject python3-gobject-cairo python3-cairo typelib-1_0-Gtk-3_0"
   else say "Please install PyGObject (GTK 3) and pycairo for python3, then run this again." >&2; exit 1; fi
-  say "  HMMS needs GTK 3 bindings for Python:\n    $CMD"
+  say "  MSMS needs GTK 3 bindings for Python:\n    $CMD"
   if yesno "  Install them now?" y; then eval "$CMD"; else say "  Run the command above, then this installer again."; exit 1; fi
   have_deps || { say "GTK bindings still missing." >&2; exit 1; }
 fi
@@ -76,7 +76,7 @@ normalize() {
   echo "$s"
 }
 
-# lists every model server address in Hermes's settings (plus the last install), and checks each for the HMMS helper
+# lists every model server address in Hermes's settings (plus the last install), and checks each for the MSMS helper
 SCAN=""
 IFS= read -r -d '' SCAN <<'PYSCAN' || true
 import re, sys, os, json, urllib.request, concurrent.futures as cf
@@ -171,11 +171,11 @@ def probe(c):
             d = json.load(r)
         names = [m.get("short") or m.get("name", "?") for m in d.get("models", [])]
         c["ok"] = True
-        c["note"] = "HMMS ready: %s, %d model%s%s" % (d.get("engine", "MLX"), len(names), "" if len(names) == 1 else "s",
+        c["note"] = "MSMS ready: %s, %d model%s%s" % (d.get("engine", "MLX"), len(names), "" if len(names) == 1 else "s",
                                                      (" (" + ", ".join(names[:3]) + (", ..." if len(names) > 3 else "") + ")") if names else "")
     except Exception:
         c["ok"] = False
-        c["note"] = "no HMMS helper answering yet"
+        c["note"] = "no MSMS helper answering yet"
     return c
 with cf.ThreadPoolExecutor(8) as ex:
     cands = list(ex.map(probe, cands))
@@ -191,7 +191,7 @@ name_of() {   # "Venus (gemma), your last install" -> "Venus"
   printf '%s' "$n"
 }
 say ""
-say "  HMMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
+say "  MSMS talks to a small helper on the machine running your models (MLX or llama.cpp), on port 8090."
 say "  Checking the model servers in your Hermes settings..."
 while true; do
   ADDRS=(); LABELS=(); LINES=(); DEF=""; LASTP=""
@@ -266,7 +266,7 @@ while true; do
     fi
   done
   if [ ${#MISS_URL[@]} -gt 0 ]; then
-    say "  Install the HMMS server part on that machine first: https://github.com/mohanad-bahshwan/HMMS#1-on-the-machine-running-your-models"
+    say "  Install the MSMS server part on that machine first: https://github.com/mohanad-bahshwan/MSMS#1-on-the-machine-running-your-models"
     if yesno "  Keep the one(s) that didn't answer anyway? (their pill shows 'unreachable' until the helper is installed)" n; then
       OK_URL+=("${MISS_URL[@]}"); OK_NAME+=("${MISS_NAME[@]}")
     fi
@@ -322,8 +322,8 @@ for f in "$APP" "$AUTO"; do
   cat > "$f" <<EOF
 [Desktop Entry]
 Type=Application
-Name=HMMS
-Comment=Hermes MLX Model Status: live / offloaded LEDs for your MLX or llama.cpp models
+Name=MSMS
+Comment=Model Server Memory Status: live / offloaded LEDs for your MLX or llama.cpp models
 Exec=python3 $DIR/hmms.py
 Icon=dialog-information
 Terminal=false
@@ -334,8 +334,8 @@ done
 
 nohup python3 "$DIR/hmms.py" >/dev/null 2>&1 &
 say ""
-if [ "$FOLLOW" = true ]; then say "  \033[32mInstalled. HMMS starts at login and shows itself whenever Hermes runs.\033[0m"
-else say "  \033[32mInstalled. HMMS starts at login and is showing now.\033[0m"; fi
+if [ "$FOLLOW" = true ]; then say "  \033[32mInstalled. MSMS starts at login and shows itself whenever Hermes runs.\033[0m"
+else say "  \033[32mInstalled. MSMS starts at login and is showing now.\033[0m"; fi
 say "  Run the same line again to change these answers or to update."
 say "  Remove it:  curl -fsSL $RAW/clients/linux/install.sh | bash -s -- --uninstall"
 say ""

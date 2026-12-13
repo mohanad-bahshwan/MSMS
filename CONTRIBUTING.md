@@ -1,4 +1,4 @@
-# Contributing to HMMS
+# Contributing to MSMS
 
 Thanks for helping! Issues and pull requests are welcome. Bug reports, test reports from Linux MLX servers (NVIDIA / CPU / WSL), new platforms (macOS client, KDE/Wayland tweaks), better Hermes detection and design polish are all useful.
 
