@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.0
+
+- **Never wider than the screen.** The pill knows the width of the screen it's on. Several servers: the servers sit in one row, and the one you click opens a drawer below with its models side by side, wrapping onto more rows as needed (up to 5, then "+N more" opens the full list). The drawer slides open, edged in the server's colour, with a notch pointing at it. One server with many models wraps the same way (up to 4 rows).
+- If the pill grows past the screen's edge, it slides back inside.
+- Several pills stacked: each one makes room for the real height of the ones above it (they could overlap once a pill grew taller).
+- The full model list (from "+N more" or a server's menu) shows every model; on Windows it scrolls.
+
 ## 1.9.0
 
 - **Memory gauge.** The pill shows the host's real memory and what's using it, in one bar: System & apps, each model's weights and its context (KV cache: chats, thinking, documents; striped, same colour as its model), the MLX cache, and A1111 / ComfyUI / SillyTavern. With an NVIDIA card there's a second bar for GPU memory. Hover a piece for its size and share, click the bar for the full breakdown; amber above 80%, red and pulsing above 90%. Toggle it in the power menu.

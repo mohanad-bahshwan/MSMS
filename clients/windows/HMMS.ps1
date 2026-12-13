@@ -10,11 +10,12 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.9.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.10.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Net.Http
+try { Add-Type -AssemblyName System.Windows.Forms } catch {}     # only to ask which screen the pill is on
 
 # ---------- config ----------
 $cfgDir  = Join-Path $env:APPDATA "HMMS"
@@ -104,7 +105,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
         Topmost="True" ShowInTaskbar="False" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Grid Margin="18,10,18,22">
-    <Border x:Name="Pill" CornerRadius="22" Padding="6,5,5,5" BorderThickness="1">
+    <Border x:Name="Pill" CornerRadius="22" Padding="6,3,5,3" BorderThickness="1">
       <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
           <GradientStop Color="#F2232429" Offset="0"/>
@@ -122,25 +123,41 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
       </Border.Effect>
       <StackPanel>
         <StackPanel x:Name="TopRow" Orientation="Horizontal">
-          <Border x:Name="Brand" CornerRadius="16" Padding="10,0,8,0" VerticalAlignment="Stretch" Background="Transparent" Cursor="SizeAll">
+          <Border x:Name="Brand" CornerRadius="16" Padding="10,0,8,0" Height="30" Margin="0,2,0,2" VerticalAlignment="Top" Background="Transparent" Cursor="SizeAll">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <TextBlock x:Name="BrandText" Text="MLX" FontFamily="$FONT" FontSize="10.5" FontWeight="Bold" Foreground="#73FFFFFF" VerticalAlignment="Center"/>
               <TextBlock x:Name="BrandBadge" Text="" FontFamily="$FONT" FontSize="10" FontWeight="SemiBold" Margin="5,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
             </StackPanel>
           </Border>
-          <Rectangle x:Name="BrandDiv" Width="1" Margin="2,7,6,7" Fill="#1FFFFFFF"/>
-          <StackPanel x:Name="Chips" Orientation="Horizontal"/>
-          <Rectangle Width="1" Margin="4,7,4,7" Fill="#1FFFFFFF"/>
-          <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Background="Transparent" Cursor="Hand" ToolTip="Server controls">
+          <Rectangle x:Name="BrandDiv" Width="1" Height="16" Margin="2,9,6,0" VerticalAlignment="Top" Fill="#1FFFFFFF"/>
+          <WrapPanel x:Name="Chips" Orientation="Horizontal"/>
+          <Rectangle Width="1" Height="16" Margin="4,9,4,0" VerticalAlignment="Top" Fill="#1FFFFFFF"/>
+          <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Margin="0,2,0,2" VerticalAlignment="Top" Background="Transparent" Cursor="Hand" ToolTip="Server controls">
             <Grid>
               <TextBlock x:Name="PowerGlyph" Text="&#xE7E8;" FontFamily="$ICON" FontSize="13" Foreground="#B3FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
               <Ellipse x:Name="UpdDot" Width="7" Height="7" Fill="#7CFFA4" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,4,0" Visibility="Collapsed" IsHitTestVisible="False"/>
             </Grid>
           </Border>
-          <Border x:Name="CollapseBtn" Width="24" Height="30" CornerRadius="12" Background="Transparent" Cursor="Hand" ToolTip="Hide to the right" Margin="1,0,0,0">
+          <Border x:Name="CollapseBtn" Width="24" Height="30" CornerRadius="12" Background="Transparent" Cursor="Hand" ToolTip="Hide to the right" Margin="1,2,0,2" VerticalAlignment="Top">
             <TextBlock Text="&#xE76C;" FontFamily="$ICON" FontSize="11" Foreground="#80FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
         </StackPanel>
+        <Grid x:Name="DrawerHost" Visibility="Collapsed">
+          <Border x:Name="DrawerClip" ClipToBounds="True" MaxHeight="0" Margin="0,5,0,2">
+            <Border x:Name="Drawer" CornerRadius="14" BorderThickness="1" Padding="7,2,7,2">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                  <GradientStop Color="#0CFFFFFF" Offset="0"/>
+                  <GradientStop Color="#04FFFFFF" Offset="1"/>
+                </LinearGradientBrush>
+              </Border.Background>
+              <WrapPanel x:Name="DrawerChips" Orientation="Horizontal"/>
+            </Border>
+          </Border>
+          <Canvas IsHitTestVisible="False" VerticalAlignment="Top" Height="0">
+            <Path x:Name="Notch" Data="M0,6 L6,0 L12,6" Fill="#FF2A2B30" StrokeThickness="1" Canvas.Top="0" Opacity="0"/>
+          </Canvas>
+        </Grid>
         <StackPanel x:Name="MemRows" Margin="10,3,9,2" Visibility="Collapsed">
           <Rectangle Height="1" Margin="4,0,4,3" Fill="#0FFFFFFF"/>
         </StackPanel>
@@ -198,14 +215,16 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
         <Border.Effect>
           <DropShadowEffect BlurRadius="20" ShadowDepth="5" Direction="270" Opacity="0.6"/>
         </Border.Effect>
-        <StackPanel x:Name="ModelMenuItems"/>
+        <ScrollViewer x:Name="ModelMenuScroll" MaxHeight="560" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="ModelMenuItems"/>
+        </ScrollViewer>
       </Border>
     </Popup>
   </Grid>
 </Window>
 "@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
-foreach ($n in "Pill","TopRow","MemRows","Brand","BrandDiv","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
+foreach ($n in "Pill","TopRow","MemRows","DrawerHost","DrawerClip","Drawer","DrawerChips","Notch","Brand","BrandDiv","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
 
@@ -277,7 +296,7 @@ $script:order = ""
 
 function New-Chip($m) {
     $root = New-Object System.Windows.Controls.Border
-    $root.CornerRadius = 16; $root.Padding = "9,5,12,5"; $root.Margin = "1,0,1,0"; $root.Cursor = "Hand"
+    $root.CornerRadius = 16; $root.Padding = "9,5,12,5"; $root.Margin = "1,2,1,2"; $root.Cursor = "Hand"
     $root.BorderThickness = 1; $root.BorderBrush = B "#00FFC23A"
     $root.Tag = $m.id
     Set-Hover $root "#00FFFFFF" "#14FFFFFF"
@@ -629,7 +648,7 @@ function Build-SvcMenu($i) {
     }
     $ms = @($v.models); $n = 0
     foreach ($m in $ms) {
-        if ($n -ge 25) { New-MenuRow ([char]0xE712) "...and $($ms.Count - 25) more" "none" "#99FFFFFF" $false $box | Out-Null; break }
+        if ($n -ge 400) { New-MenuRow ([char]0xE712) "...and $($ms.Count - 400) more" "none" "#99FFFFFF" $false $box | Out-Null; break }
         $n++
         if ($m.state -eq "live") { New-MenuRow ([char]0xE73E) "$($m.short)   (in memory)" "none" "#7CFFA4" $false $box | Out-Null }
         elseif ($m.state -eq "loading") { New-MenuRow ([char]0xE895) "$($m.short)   loading..." "none" "#6FB8FF" $false $box | Out-Null }
@@ -727,10 +746,6 @@ function Build-Groups($s) {
         if ($g.svc -ne $null -and $g.kind -ne "sillytavern") {
             $rank = { if ($_.state -eq "live") { 0 } elseif ($_.state -eq "loading") { 1 } else { 2 } }
             $vis = @($vis | Sort-Object -Property @{ Expression = $rank }, @{ Expression = { [array]::IndexOf($g.models, $_) } })
-            if ($vis.Count -gt 6) {
-                $more = $vis.Count - 5
-                $vis = @($vis[0..4]) + @(New-Fake "svc:$($g.svc):+more" $g.svc "$more more models" "+$more more" "unknown")
-            }
             if ($vis.Count -eq 0) { $vis = @(New-Fake "svc:$($g.svc):+more" $g.svc "No models found" "No models" "unknown") }
         } elseif ($vis.Count -eq 0) {
             $vis = @([pscustomobject]@{ id = "<empty>"; name = "No models shown"; state = "unknown"; size_gb = 0; fits = $true })
@@ -760,26 +775,20 @@ function Set-Orb($u, $led) {
     $u.led = $led
 }
 function New-Segment($g, $first) {
+    # a server's head in the top row: light, name, in memory / installed, a dot per model, what it's doing
     $u = @{ key = $g.key; open = $false; led = $null }
-    $seg = New-Object System.Windows.Controls.Border
-    $seg.CornerRadius = 15; $seg.BorderThickness = 1; $seg.Height = 30; $seg.VerticalAlignment = "Center"
-    if (-not $first) { $seg.Margin = "5,0,0,0" }
-    $bg = New-Object System.Windows.Media.LinearGradientBrush; $bg.StartPoint = "0,0"; $bg.EndPoint = "0,1"
-    $bg.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#0CFFFFFF"), 0))
-    $bg.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#05FFFFFF"), 1))
-    $seg.Background = $bg
-    $edge = New-Object System.Windows.Media.LinearGradientBrush; $edge.StartPoint = "0,0.5"; $edge.EndPoint = "1,0.5"
-    $e0 = [System.Windows.Media.GradientStop]::new((C "#00FFFFFF"), 0)
-    $e1 = [System.Windows.Media.GradientStop]::new((C "#00FFFFFF"), 0.35)
-    $e2 = [System.Windows.Media.GradientStop]::new((C "#00FFFFFF"), 1)
-    $edge.GradientStops.Add($e0); $edge.GradientStops.Add($e1); $edge.GradientStops.Add($e2)
-    $seg.BorderBrush = $edge
-    $row = New-Object System.Windows.Controls.StackPanel; $row.Orientation = "Horizontal"
-    # head: orb, name, count, a dot per model, what it's doing
     $head = New-Object System.Windows.Controls.Border
-    $head.CornerRadius = 14; $head.Padding = "10,0,11,0"; $head.Background = B "#00FFFFFF"; $head.Cursor = "Hand"
+    $head.CornerRadius = 15; $head.Height = 30; $head.Padding = "10,0,11,0"; $head.Cursor = "Hand"; $head.BorderThickness = 1
+    $head.Margin = "0,2,5,2"; $head.VerticalAlignment = "Top"
+    $bg = New-Object System.Windows.Media.LinearGradientBrush; $bg.StartPoint = "0,0"; $bg.EndPoint = "0,1"
+    $b0 = [System.Windows.Media.GradientStop]::new((C "#0BFFFFFF"), 0)
+    $b1 = [System.Windows.Media.GradientStop]::new((C "#05FFFFFF"), 1)
+    $bg.GradientStops.Add($b0); $bg.GradientStops.Add($b1)
+    $head.Background = $bg
+    $head.BorderBrush = New-Object System.Windows.Media.SolidColorBrush (C "#00FFFFFF")
     $head.Tag = $g.key
-    Set-Hover $head "#00FFFFFF" "#10FFFFFF"
+    $head.Add_MouseEnter({ param($sn, $e) if (-not $script:segs[$sn.Tag].open) { Animate-Color $sn.Background.GradientStops[0] ([System.Windows.Media.GradientStop]::ColorProperty) "#1AFFFFFF" 120 } })
+    $head.Add_MouseLeave({ param($sn, $e) if (-not $script:segs[$sn.Tag].open) { Animate-Color $sn.Background.GradientStops[0] ([System.Windows.Media.GradientStop]::ColorProperty) "#0BFFFFFF" 200 } })
     $head.Add_PreviewMouseLeftButtonDown({ param($sn, $e) $script:pressHead = $sn.Tag })
     $hp = New-Object System.Windows.Controls.StackPanel; $hp.Orientation = "Horizontal"; $hp.VerticalAlignment = "Center"
     $og = New-Object System.Windows.Controls.Grid; $og.Width = 9; $og.Height = 9; $og.VerticalAlignment = "Center"
@@ -811,92 +820,166 @@ function New-Segment($g, $first) {
     $act.Foreground = B "#F26FF5C8"
     foreach ($el in @($og, $name, $count, $dots, $act)) { $hp.Children.Add($el) | Out-Null }
     $head.Child = $hp
-    # drawer: the server's model chips; it slides open / shut
-    $drawer = New-Object System.Windows.Controls.Border; $drawer.ClipToBounds = $true; $drawer.Width = 0; $drawer.Opacity = 0
-    $chips = New-Object System.Windows.Controls.StackPanel; $chips.Orientation = "Horizontal"; $chips.Margin = "1,0,3,0"
-    $drawer.Child = $chips
-    $row.Children.Add($head) | Out-Null; $row.Children.Add($drawer) | Out-Null
-    $seg.Child = $row
-    $u.seg = $seg; $u.head = $head; $u.orb = $orb; $u.halo = $halo; $u.orbStops = @($s0, $s1, $s2); $u.haloStops = @($h0, $h1)
-    $u.name = $name; $u.count = $count; $u.dots = $dots; $u.act = $act; $u.drawer = $drawer; $u.chips = $chips; $u.edge = @($e0, $e1, $e2)
+    $u.seg = $head; $u.head = $head; $u.orb = $orb; $u.halo = $halo; $u.orbStops = @($s0, $s1, $s2); $u.haloStops = @($h0, $h1)
+    $u.name = $name; $u.count = $count; $u.dots = $dots; $u.act = $act; $u.bg = @($b0, $b1)
     return $u
 }
-function Set-Drawer($u, $open, $animate) {
+function Set-HeadOpen($u, $open) {
+    # the open server's head lifts and takes its colour; the drawer below is edged in the same colour
     $u.open = $open
-    $wp = [System.Windows.FrameworkElement]::WidthProperty
-    $op = [System.Windows.UIElement]::OpacityProperty
-    $d = $u.drawer
-    $ms = 320; if (-not $animate) { $ms = 1 }
     $p = $PALETTE[$u.led]; if (-not $p) { $p = $PALETTE.unknown }
     $hex = $p.mid.TrimStart("#")
     $cp = [System.Windows.Media.GradientStop]::ColorProperty
+    $sc = [System.Windows.Media.SolidColorBrush]::ColorProperty
     if ($open) {
-        $d.Child.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
-        $to = $d.Child.DesiredSize.Width
-        $from = $d.ActualWidth
-        $an = [System.Windows.Media.Animation.DoubleAnimation]::new($from, $to, (Dur $ms))
-        $an.EasingFunction = Ease
-        $hold = $u
-        $an.Add_Completed({
-            # done sliding: let the drawer size itself again (activity text can grow)
-            if ($hold.open) { $hold.drawer.BeginAnimation([System.Windows.FrameworkElement]::WidthProperty, $null); $hold.drawer.Width = [double]::NaN }
-        }.GetNewClosure())
-        $d.BeginAnimation($wp, $an)
-        Animate-Double $d $op 1 ($ms + 80)
-        $u.dots.Visibility = "Collapsed"; $u.act.Visibility = "Collapsed"
-        Animate-Color $u.edge[0] $cp "#8C$hex" 400; Animate-Color $u.edge[1] $cp "#38$hex" 400; Animate-Color $u.edge[2] $cp "#1F$hex" 400
+        Animate-Color $u.head.BorderBrush $sc "#99$hex" 300
+        Animate-Color $u.bg[0] $cp "#1CFFFFFF" 300; Animate-Color $u.bg[1] $cp "#0DFFFFFF" 300
+        $Drawer.BorderBrush = New-Object System.Windows.Media.SolidColorBrush (C "#70$hex")
+        $Notch.Stroke = New-Object System.Windows.Media.SolidColorBrush (C "#99$hex")
     } else {
-        $an = [System.Windows.Media.Animation.DoubleAnimation]::new($d.ActualWidth, 0, (Dur $ms))
-        $an.EasingFunction = Ease
-        $d.BeginAnimation($wp, $an)
-        Animate-Double $d $op 0 ([Math]::Max(1, $ms - 80))
-        $u.dots.Visibility = "Visible"; $u.dots.Opacity = 0; Animate-Double $u.dots $op 1 ($ms + 100)
-        if ($u.act.Text) { $u.act.Visibility = "Visible" }
-        foreach ($st in $u.edge) { Animate-Color $st $cp "#00$hex" 300 }
+        Animate-Color $u.head.BorderBrush $sc "#00$hex" 300
+        Animate-Color $u.bg[0] $cp "#0BFFFFFF" 300; Animate-Color $u.bg[1] $cp "#05FFFFFF" 300
     }
+}
+function Max-Content {
+    # the widest the pill's content may get: the screen it's on, minus the window margins and some air
+    $wa = Screen-Area
+    return [Math]::Max(300, $wa.Width - 36 - 12 - 24)
+}
+function Screen-Area {
+    try {
+        $h = (New-Object System.Windows.Interop.WindowInteropHelper $win).Handle
+        $sc = [System.Windows.Forms.Screen]::FromHandle($h).WorkingArea
+        $k = 1.0
+        $src = [System.Windows.PresentationSource]::FromVisual($win)
+        if ($src) { $k = $src.CompositionTarget.TransformToDevice.M11 }
+        return [System.Windows.Rect]::new($sc.Left / $k, $sc.Top / $k, $sc.Width / $k, $sc.Height / $k)
+    } catch { return [System.Windows.SystemParameters]::WorkArea }
+}
+function Cap-Rows($panel, $maxW, $maxRows, $moreId, $moreName, $svcI) {
+    # keep a wrapping panel to $maxRows rows: past that, the last place becomes a "+N more" chip
+    $more = $script:chipMap[$moreId]
+    if ($more) { $panel.Children.Remove($more.root) }
+    $kids = @($panel.Children)
+    foreach ($k in $kids) { $k.Visibility = "Visible"; $k.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)) }
+    $x = 0.0; $row = 1; $cut = -1; $rowStart = 0
+    for ($i = 0; $i -lt $kids.Count; $i++) {
+        $w = $kids[$i].DesiredSize.Width
+        if ($x -gt 0 -and $x + $w -gt $maxW) { $row++; $x = 0.0; $rowStart = $i }
+        if ($row -gt $maxRows) { $cut = $i; break }
+        $x += $w
+    }
+    if ($cut -lt 0) { return }
+    $left = $kids.Count - $cut
+    if (-not $more) {
+        $more = New-Chip ([pscustomobject]@{ id = $moreId; mid = $null; svc = $svcI; name = $moreName; short = "+$left more"; state = "unknown"; size_gb = 0; fits = $true })
+        $script:chipMap[$moreId] = $more
+    }
+    # the last row is kids[$lastStart .. $cut-1]; drop chips from its end until "+N more" fits
+    $lastStart = 0; $x = 0.0; $row = 1
+    for ($i = 0; $i -lt $cut; $i++) { $w = $kids[$i].DesiredSize.Width; if ($x -gt 0 -and $x + $w -gt $maxW) { $row++; $x = 0.0; $lastStart = $i }; $x += $w }
+    $end = $cut
+    while ($true) {
+        $more.name.Text = "+$($kids.Count - $end) more"; $more.model.short = "+$($kids.Count - $end) more"
+        $more.root.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+        $used = 0.0; for ($i = $lastStart; $i -lt $end; $i++) { $used += $kids[$i].DesiredSize.Width }
+        if ($used + $more.root.DesiredSize.Width -le $maxW -or $end -le $lastStart) { break }
+        $end--
+    }
+    for ($i = $end; $i -lt $kids.Count; $i++) { $kids[$i].Visibility = "Collapsed" }
+    $panel.Children.Insert($end, $more.root)
+}
+function Open-Drawer($animate) {
+    # slide the drawer to the height its models need (or shut), then let it size itself
+    $exp = Expanded-Key
+    $mh = [System.Windows.FrameworkElement]::MaxHeightProperty
+    $op = [System.Windows.UIElement]::OpacityProperty
+    $from = $DrawerClip.ActualHeight
+    if ($exp -eq $null -or $DrawerChips.Children.Count -eq 0) {
+        $an = [System.Windows.Media.Animation.DoubleAnimation]::new($from, 0, (Dur 260)); $an.EasingFunction = Ease
+        $an.Add_Completed({ if ((Expanded-Key) -eq $null) { $DrawerHost.Visibility = "Collapsed"; $DrawerChips.Children.Clear() } })
+        $DrawerClip.BeginAnimation($mh, $an)
+        Animate-Double $Notch $op 0 150
+        return
+    }
+    $DrawerHost.Visibility = "Visible"
+    $Drawer.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+    $to = $Drawer.DesiredSize.Height
+    if (-not $animate) { $DrawerClip.BeginAnimation($mh, $null); $DrawerClip.MaxHeight = [double]::PositiveInfinity; $Notch.Opacity = 1; return }
+    $an = [System.Windows.Media.Animation.DoubleAnimation]::new($from, $to, (Dur 340)); $an.EasingFunction = Ease
+    $an.Add_Completed({
+        if ((Expanded-Key) -ne $null) { $DrawerClip.BeginAnimation([System.Windows.FrameworkElement]::MaxHeightProperty, $null); $DrawerClip.MaxHeight = [double]::PositiveInfinity }
+    })
+    $DrawerClip.BeginAnimation($mh, $an)
+    Animate-Double $Notch $op 1 250
+}
+function Place-Notch {
+    $exp = Expanded-Key; $u = $null; if ($exp) { $u = $script:segs[$exp] }
+    if (-not $u -or $u.head.ActualWidth -le 0) { return }
+    try {
+        $pt = $u.head.TranslatePoint([System.Windows.Point]::new($u.head.ActualWidth / 2, $u.head.ActualHeight), $DrawerHost)
+        [System.Windows.Controls.Canvas]::SetLeft($Notch, $pt.X - 6)
+        [System.Windows.Controls.Canvas]::SetTop($Notch, 0)
+    } catch {}
 }
 function Toggle-Group($key) {
     if ((Expanded-Key) -eq $key) { $script:cfg.expanded = $null } else { $script:cfg.expanded = $key }
     Save-Config
-    $exp = Expanded-Key
-    foreach ($u in $script:segs.Values) {
-        $want = ($u.key -eq $exp)
-        if ($want -ne $u.open) { Set-Drawer $u $want $true }
-    }
+    $script:drawerKey = "~"          # rebuild the drawer for the new server
+    Render
 }
-$script:groups = $null; $script:segs = @{}; $script:pressHead = $null
+$script:groups = $null; $script:segs = @{}; $script:pressHead = $null; $script:drawerKey = ""
 function Render-Groups($s) {
     $groups = $script:groups
-    $order = "G|" + (($groups | ForEach-Object { "$($_.key)=$($_.title):" + (($_.visible | ForEach-Object { $_.id }) -join ",") }) -join "|")
+    $maxW = Max-Content
+    $Brand.Visibility = "Collapsed"; $BrandDiv.Visibility = "Collapsed"
+    # top row: one head per server
+    $order = "G|" + (($groups | ForEach-Object { "$($_.key)=$($_.title)" }) -join "|")
     if ($order -ne $script:order) {
         $script:order = $order
-        $Chips.Children.Clear(); $script:chipMap = @{}
-        $old = $script:segs; $script:segs = @{}
-        $Brand.Visibility = "Collapsed"; $BrandDiv.Visibility = "Collapsed"
-        $first = $true
+        $Chips.Children.Clear(); $script:segs = @{}
         foreach ($g in $groups) {
-            $u = New-Segment $g $first; $first = $false
+            $u = New-Segment $g $false
             $script:segs[$g.key] = $u
-            foreach ($m in $g.visible) {
-                $c = New-Chip $m; $script:chipMap[$m.id] = $c; $u.chips.Children.Add($c.root) | Out-Null
-            }
-            $Chips.Children.Add($u.seg) | Out-Null
+            $Chips.Children.Add($u.head) | Out-Null
             Set-Orb $u $g.led
-            $wasOpen = $old[$g.key] -and $old[$g.key].open
-            if ($g.key -eq (Expanded-Key)) { Set-Drawer $u $true (-not $wasOpen) }
         }
+        $script:drawerKey = "~"
     }
-    $script:anyLoading = $false; $script:revBucket = 0; $script:anyReading = $false
+    $Chips.MaxWidth = [Math]::Max(200, $maxW - 72)
+    # the drawer: the open server's models, wrapping under the heads, never wider than the screen
     $exp = Expanded-Key
+    $eg = $null; foreach ($g in $groups) { if ($g.key -eq $exp) { $eg = $g } }
+    $dkey = "none"; if ($eg) { $dkey = "$($eg.key):" + (($eg.visible | ForEach-Object { $_.id }) -join ",") }
+    $DrawerChips.MaxWidth = [Math]::Max(200, $maxW - 18)
+    if ($dkey -ne $script:drawerKey) {
+        $animate = $true
+        $script:drawerKey = $dkey
+        $script:chipMap = @{}
+        if ($eg) {
+            $DrawerChips.Children.Clear()
+            foreach ($m in $eg.visible) { $c = New-Chip $m; $script:chipMap[$m.id] = $c; $DrawerChips.Children.Add($c.root) | Out-Null }
+        }
+        foreach ($g in $groups) { $u = $script:segs[$g.key]; if ($u) { $want = ($g.key -eq $exp); if ($want -ne $u.open) { Set-HeadOpen $u $want } } }
+        $moreId = "<more>"; $svcI = $null
+        if ($eg -and $eg.svc -ne $null) { $moreId = "svc:$($eg.svc):+more"; $svcI = $eg.svc }
+        if ($eg) { Cap-Rows $DrawerChips $DrawerChips.MaxWidth 5 $moreId "more models" $svcI }
+        Open-Drawer $animate
+    } elseif ($eg) {
+        $moreId = "<more>"; $svcI = $null
+        if ($eg.svc -ne $null) { $moreId = "svc:$($eg.svc):+more"; $svcI = $eg.svc }
+        Cap-Rows $DrawerChips $DrawerChips.MaxWidth 5 $moreId "more models" $svcI
+    }
+    $win.Dispatcher.BeginInvoke([Action]{ Place-Notch }, [System.Windows.Threading.DispatcherPriority]::Loaded) | Out-Null
+    $script:anyLoading = $false; $script:revBucket = 0; $script:anyReading = $false
     foreach ($g in $groups) {
         $u = $script:segs[$g.key]; if (-not $u) { continue }
-        if ($u.led -ne $g.led) { Set-Orb $u $g.led; if ($u.open) { Set-Drawer $u $true $false } }
+        if ($u.led -ne $g.led) { Set-Orb $u $g.led; if ($u.open) { Set-HeadOpen $u $true } }
         if ($g.up) { $u.name.Foreground = B "#EBFFFFFF" } else { $u.name.Foreground = B "#80FFFFFF" }
         $u.count.Text = $g.count; $u.count.Foreground = B $g.countCol
         if ($g.count) { $u.count.Visibility = "Visible" } else { $u.count.Visibility = "Collapsed" }
         $u.act.Text = $g.actText
-        if ($g.actText -and -not $u.open) { $u.act.Visibility = "Visible" } else { $u.act.Visibility = "Collapsed" }
-        # a dot per model (up to 8)
+        if ($g.actText) { $u.act.Visibility = "Visible" } else { $u.act.Visibility = "Collapsed" }
         $u.dots.Children.Clear()
         if ($g.kind -ne "sillytavern") {
             foreach ($m in @($g.all | Select-Object -First 8)) {
@@ -907,24 +990,25 @@ function Render-Groups($s) {
                 $u.dots.Children.Add($dot) | Out-Null
             }
         }
-        if ($u.dots.Children.Count -eq 0) { $u.dots.Visibility = "Collapsed" } elseif (-not $u.open) { $u.dots.Visibility = "Visible" }
+        if ($u.dots.Children.Count -eq 0) { $u.dots.Visibility = "Collapsed" } else { $u.dots.Visibility = "Visible" }
         $tip = $g.title
         if ($g.info) { $tip += "$DOT$($g.info)" }
         $u.head.ToolTip = $tip
-        foreach ($m in $g.visible) {
-            $c = $script:chipMap[$m.id]; if (-not $c) { continue }
-            Set-ChipState $c $m $g.up
-            if ($ACTIVITY) {
-                $on = $false
-                if ($g.svc -eq $null) { $on = ($m.id -eq $s.current) } else { $on = ($m.state -eq "live") }
-                $a = $null; if ($on) { $a = $g.act }
-                Set-Activity $c $a
+        if ($g.key -eq $exp) {
+            foreach ($m in $g.visible) {
+                $c = $script:chipMap[$m.id]; if (-not $c) { continue }
+                Set-ChipState $c $m $g.up
+                if ($ACTIVITY) {
+                    $on = $false
+                    if ($g.svc -eq $null) { $on = ($m.id -eq $s.current) } else { $on = ($m.state -eq "live") }
+                    $a = $null; if ($on) { $a = $g.act }
+                    Set-Activity $c $a
+                }
             }
         }
         if ($g.actText -and $g.key -ne $exp -and $g.act -and ($g.act.phase -eq "reading" -or $g.act.phase -eq "generating")) { $script:anyReading = $true }
     }
 }
-
 # ---------- memory gauge ----------
 # One bar per memory pool (RAM / unified memory, and the GPU), split into what's using it: System (the OS, browser,
 # everything that isn't AI), each model's weights and its context (striped), caches, A1111 / ComfyUI / SillyTavern.
@@ -1370,7 +1454,33 @@ $win.Add_MouseLeftButtonDown({
     } elseif ($ph) { Toggle-Group $ph }     # a click (not a drag) on a server's name opens / folds it
 })
 # keep the pill centred while its width changes, unless the user moved it
-$win.Add_SizeChanged({ param($s, $e) if ($script:cfg.left -eq $null -and $e.WidthChanged -and -not $script:cfg.collapsed -and -not $script:sliding) { $win.Left = $win.Left - ($e.NewSize.Width - $e.PreviousSize.Width) / 2 } })
+$win.Add_SizeChanged({
+    param($s, $e)
+    if ($script:cfg.collapsed -or $script:sliding) { return }
+    if ($script:cfg.left -eq $null -and $e.WidthChanged) { $win.Left = $win.Left - ($e.NewSize.Width - $e.PreviousSize.Width) / 2 }
+    # never past the screen's edges (the window has an 18 px see-through margin on each side)
+    $wa = Screen-Area
+    if ($win.Left + $win.ActualWidth - 18 -gt $wa.Right) { $win.Left = $wa.Right - $win.ActualWidth + 18 }
+    if ($win.Left + 18 -lt $wa.Left) { $win.Left = $wa.Left - 18 }
+    Tell-Height
+})
+# several pills stack below each other: each one says how tall it is, the ones below make room
+function Tell-Height {
+    $h = [int]($win.ActualHeight - 32)
+    if ($h -le 0 -or [Math]::Abs($h - $script:toldH) -lt 2) { return }
+    $script:toldH = $h
+    try { Set-Content -Path (Join-Path $cfgDir "height-$Slot") -Value $h -Encoding ASCII } catch {}
+}
+function Stack-Offset {
+    $off = 0
+    for ($i = 0; $i -lt $Slot; $i++) {
+        $h = 40
+        try { $h = [int](Get-Content -Path (Join-Path $cfgDir "height-$i") -Raw -ErrorAction Stop).Trim() } catch {}
+        $off += $h + 14
+    }
+    return $off
+}
+$script:toldH = -99; $script:stackT = [DateTime]::MinValue
 
 # ---------- hide to the right edge / bring back ----------
 $script:sliding = $false; $script:slideGen = 0
@@ -1450,6 +1560,8 @@ function Render {
         return
     }
     if ($Brand.Visibility -ne "Visible") { $Brand.Visibility = "Visible"; $BrandDiv.Visibility = "Visible"; $script:segs = @{} }
+    if ($DrawerHost.Visibility -ne "Collapsed") { $DrawerHost.Visibility = "Collapsed"; $DrawerChips.Children.Clear(); $script:drawerKey = "" }
+    $Chips.MaxWidth = [Math]::Max(200, (Max-Content) - 72 - $Brand.ActualWidth - 9)
     $models = @()
     if ($s) { $models = @($s.models | Where-Object { $script:cfg.hidden -notcontains $_.id }) }
     $order = ($models | ForEach-Object { $_.id }) -join "|"
@@ -1501,6 +1613,7 @@ function Render {
             if ($ACTIVITY) { Set-Activity $c $svcs[$i].activity }
         }
     }
+    if ($models.Count -gt 0) { Cap-Rows $Chips $Chips.MaxWidth 4 "<more>" "more models" $null }
     # [ACTIVITY]
     $script:anyReading = $false
     if ($ACTIVITY) {
@@ -1611,6 +1724,13 @@ function Do-Update {
 
 $timer.Add_Tick({
     Update-Tick
+    if ($Slot -gt 0 -and $script:cfg.top -eq $null -and -not $script:cfg.collapsed -and -not $script:sliding -and [DateTime]::Now -gt $script:stackT) {
+        $script:stackT = [DateTime]::Now.AddSeconds(2)
+        $script:yoff = Stack-Offset
+        $wa = [System.Windows.SystemParameters]::WorkArea
+        $t = $wa.Top - 6 + $script:yoff
+        if ([Math]::Abs($win.Top - $t) -gt 1) { $win.Top = $t }
+    }
     if ($script:pollTask -ne $null -and $script:pollTask.IsCompleted) {
         $ok = $false
         if ($script:pollTask.Status -eq "RanToCompletion") {

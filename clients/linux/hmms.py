@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.9.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.10.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -375,10 +375,6 @@ class Widget:
             vis = g["models"]
             if g["svc"] is not None and g["kind"] != "sillytavern":
                 vis = sorted(vis, key=lambda m: {"live": 0, "loading": 1}.get(m["state"], 2))
-                if len(vis) > 6:
-                    more = len(vis) - 5
-                    vis = vis[:5] + [{"id": f"svc:{g['svc']}:+more", "mid": None, "svc": g["svc"], "fits": True,
-                                      "name": f"{more} more models", "short": f"+{more} more", "state": "unknown"}]
                 if not vis:
                     vis = [{"id": f"svc:{g['svc']}:+more", "mid": None, "svc": g["svc"], "fits": True,
                             "name": "No models found", "short": "No models", "state": "unknown"}]
@@ -560,6 +556,9 @@ class Widget:
     def step(self, dt, now):
         for c in self.chips.values():
             c.step(dt, now)
+        self.drawer_h = approach(getattr(self, "drawer_h", 0.0), getattr(self, "drawer_target", 0.0)
+                                 if (self.groups and self.expanded() is not None) else 0.0, dt, 11)
+        self.body_h = approach(getattr(self, "body_h", 40.0), getattr(self, "body_target", 40.0), dt, 11)
         pools = self.mem_pools()
         self.mem_h = approach(self.mem_h, (MEM_ROW * len(pools) + 4) if pools else 0.0, dt, 10)
         for p in pools:
@@ -625,75 +624,125 @@ class Widget:
                 w += 7 + self.text.width(cr, g["act_text"], 10, "bold")
         return w + 11
 
+    # ----- layout: rows that never leave the screen -----
+    ROW, ROW_GAP, RIGHT_W, DRAWER_ROWS, CLASSIC_ROWS = 30, 4, 69, 5, 4
+
+    def flow(self, cr, chips, x0, x1, y0, max_rows, more_id):
+        """Lay chips left to right between x0 and x1, wrapping onto new rows; past max_rows the last
+        place becomes a "+N more" chip. Returns (items, rows used)."""
+        items, x, row = [], x0, 0
+        ws = [c.width(self, cr) for c in chips]
+        for i, c in enumerate(chips):
+            w = ws[i]
+            if x > x0 and x + w > x1:
+                row += 1; x = x0
+            if row >= max_rows:
+                # back up until "+N more" fits on the last row
+                left = len(chips) - i
+                while True:
+                    mw = self.more_width(cr, left)
+                    last = [k for k, it in enumerate(items) if it[0] == "chip" and it[4] == y0 + (max_rows - 1) * (self.ROW + self.ROW_GAP)]
+                    end = (items[last[-1]][2] + items[last[-1]][3] + 2) if last else x0
+                    if end + mw <= x1 or not last:
+                        break
+                    items.pop(last[-1]); left += 1
+                ry = y0 + (max_rows - 1) * (self.ROW + self.ROW_GAP)
+                c = self.more_chip(more_id, left)
+                items.append(("chip", c.id, end + 1, mw, ry))
+                return items, max_rows
+            items.append(("chip", c.id, x + 1, w, y0 + row * (self.ROW + self.ROW_GAP)))
+            x += w + 2
+        return items, (row + 1 if chips else 0)
+
+    def more_width(self, cr, n):
+        return 9 + 14 + 8 + self.text.width(cr, f"+{n} more", 12.5, "normal") + 12
+
+    def more_chip(self, more_id, n):
+        """A chip that stands for the models that don't fit; clicking it opens the full list."""
+        cid = more_id
+        m = {"id": cid, "name": f"{n} more models", "short": f"+{n} more", "state": "unknown", "fits": True}
+        if more_id.startswith("svc:"):
+            m.update(svc=int(more_id.split(":")[1]), mid=None)
+        c = self.chips.get(cid)
+        if c is None:
+            c = self.chips[cid] = Chip(m)
+            c.appear = 1.0
+        c.model = m
+        return c
+
+    def screen_w(self):
+        return max(320, getattr(self, "max_w", 0) or 1600)
+
     def layout(self, cr):
-        """Positions inside the pill (origin = pill top-left). Returns (pill_w, items)."""
+        """Positions inside the pill (origin = pill top-left): (pill width, items, body height).
+        Items are (kind, id, x, w, y). Never wider than the screen: models wrap onto new rows."""
+        maxw, R = self.screen_w(), self.RIGHT_W
+        minw = 380 if self.mem_pools() else 0
+        top = 5
         if self.groups is not None:
-            items, x, exp = [], 6, self.expanded()
-            for gi, g in enumerate(self.groups):
-                if gi:
-                    x += 5
-                x0, at = x, len(items)
-                op = (self.gstate.get(g["key"]) or {}).get("open", 1.0 if g["key"] == exp else 0.0)
-                eh = op * op * (3 - 2 * op)
-                hw = lerp(self.ghead_width(cr, g, False), self.ghead_width(cr, g, True), eh)
-                items.append(("ghead", g["key"], x, hw)); x += hw
-                if op > 0.01:   # the drawer slides open / shut
-                    e = op * op * (3 - 2 * op)
-                    cx, full = x + 2, 4
-                    chips = []
-                    for m in g["visible"]:
-                        c = self.chips.get(m["id"])
-                        if c:
-                            w = c.width(self, cr)
-                            chips.append(("chip", c.id, cx + 1, w)); cx += w + 2; full += w + 2
-                    dw = full * e
-                    items.append(("clip", g["key"], x, dw))
+            exp = self.expanded()
+            heads = [(g, self.ghead_width(cr, g, False)) for g in self.groups]
+            natural = 6 + sum(w for _, w in heads) + 5 * (len(heads) - 1) + R
+            # the drawer: the open server's models
+            dkey = exp if exp is not None else getattr(self, "drawer_last", None)
+            dg = next((g for g in self.groups if g["key"] == dkey), None)
+            dchips = [self.chips[m["id"]] for m in (dg["visible"] if dg else []) if m["id"] in self.chips and not m["id"].endswith("+more")]
+            dnat = 12 + 16 + sum(c.width(self, cr) + 2 for c in dchips)
+            pw = min(maxw, max(natural, minw, dnat if exp is not None else 0))
+            items, x, row = [], 6, 0
+            for gi, (g, w) in enumerate(heads):
+                if x > 6 and x + w > pw - R:
+                    row += 1; x = 6
+                items.append(("ghead", g["key"], x, w, top + row * (self.ROW + self.ROW_GAP)))
+                x += w + 5
+            heads_bottom = top + (row + 1) * self.ROW + row * self.ROW_GAP
+            body = heads_bottom + 5
+            if dg is not None and dchips:
+                self.drawer_last = dg["key"]
+                dy = heads_bottom + 6
+                chips, rows = self.flow(cr, dchips, 6 + 8, pw - 6 - 8, dy + 4, self.DRAWER_ROWS, f"svc:{dg['svc']}:+more" if dg["svc"] is not None else "<more>")
+                full_h = rows * self.ROW + (rows - 1) * self.ROW_GAP + 8
+                self.drawer_target = full_h
+                dh = getattr(self, "drawer_h", 0.0)
+                if dh > 0.5:
+                    head = next(it for it in items if it[1] == dg["key"])
+                    items.append(("drawer", dg["key"], 6, pw - 12, dy, dh, head[2] + head[3] / 2))
+                    items.append(("clip", None, 6, pw - 12, dy, dh))
                     items.extend(chips)
-                    items.append(("unclip", None, x, 0))
-                    x += dw
-                items.insert(at, ("gspan", g["key"], x0, x - x0))   # the segment's capsule, drawn first
-            items.append(("div", None, x + 4, 1)); x += 9
-            items.append(("power", None, x, 30)); x += 30
-            items.append(("collapse", None, x + 1, 24)); x += 25
-            return self.min_width(x + 5, items), items
+                    items.append(("unclip", None, 0, 0, 0))
+                    body = dy + dh + 5
+            else:
+                self.drawer_target = 0.0
+            items.append(("div", None, pw - R + 4, 1, top))
+            items.append(("power", None, pw - R + 9, 30, top))
+            items.append(("collapse", None, pw - R + 40, 24, top))
+            return pw, items, body
+        # one server: brand, then its models (wrapping when there are many)
         items, x = [], 6
         badge, bcol, badge_col = self.brand()
         bw = 10 + self.text.width(cr, self.label(), 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
-        items.append(("brand", None, x, bw)); x += bw
-        items.append(("div", None, x + 2, 1)); x += 9
-        svcs = (self.last or {}).get("services") or []
-        for c in self.chips.values():
-            if c.id.startswith("svc:"):
-                i = int(c.id[4:])
-                name = svcs[i].get("name", "") if i < len(svcs) else ""
-                items.append(("div", None, x + 4, 1)); x += 11
-                lw = self.text.width(cr, name, 10.5, "bold")
-                items.append(("svclabel", name, x, lw)); x += lw + 4
-            w = c.width(self, cr)
-            items.append(("chip", c.id, x + 1, w)); x += w + 2
-        items.append(("div", None, x + 4, 1)); x += 9
-        items.append(("power", None, x, 30)); x += 30
-        items.append(("collapse", None, x + 1, 24)); x += 25
-        return self.min_width(x + 5, items), items
-
-    def min_width(self, w, items):
-        """Wide enough for a readable memory bar: push the power button and arrow right if needed."""
-        need = 380 if self.mem_pools() else 0
-        if w >= need:
-            return w
-        extra = need - w
-        for i, it in enumerate(items):
-            if it[0] in ("power", "collapse") or (it[0] == "div" and i == len(items) - 3):
-                items[i] = (it[0], it[1], it[2] + extra, it[3])
-        return need
+        items.append(("brand", None, x, bw, top)); x += bw
+        items.append(("div", None, x + 2, 1, top)); x += 9
+        chips = [c for c in self.chips.values() if c.id != "<more>"]
+        natural = x + sum(c.width(self, cr) + 2 for c in chips) + R
+        pw = min(maxw, max(natural, minw))
+        placed, rows = self.flow(cr, chips, x, pw - R, top, self.CLASSIC_ROWS, "<more>")
+        items.extend(placed)
+        items.append(("div", None, pw - R + 4, 1, top))
+        items.append(("power", None, pw - R + 9, 30, top))
+        items.append(("collapse", None, pw - R + 40, 24, top))
+        rows = max(1, rows)
+        return pw, items, top + rows * self.ROW + (rows - 1) * self.ROW_GAP + 5
 
     def measure(self):
         import cairo
         cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 4, 4))
         if self.mode == "collapsed":
             return TAB_W + M, TAB_H + 2 * M, None
-        pw, items = self.layout(cr)
-        return int(pw + 2 * M), int(40 + self.mem_h + self.toast_h + 2 * M), (pw, items)
+        pw, items, body = self.layout(cr)
+        self.body_target = body
+        bh = max(body, getattr(self, "body_h", body))
+        return int(pw + 2 * M), int(bh + self.mem_h + self.toast_h + 2 * M), (pw, items)
 
     def draw(self, cr, now):
         import cairo
@@ -710,8 +759,9 @@ class Widget:
 
     def draw_pill(self, cr, now):
         import cairo
-        pw, items = self.layout(cr)
-        ph = 40 + self.mem_h + self.toast_h
+        pw, items, body = self.layout(cr)
+        body = getattr(self, "body_h", body)
+        ph = body + self.mem_h + self.toast_h
         x0, y0 = M, M
         cr.push_group()
         # glow / shadow
@@ -729,9 +779,12 @@ class Widget:
         bg = cairo.LinearGradient(0, y0, 0, y0 + ph)
         bg.add_color_stop_rgba(0, *self.border_col); bg.add_color_stop_rgba(1, *hexc("#10FFFFFF"))
         rounded(cr, x0 + 0.5, y0 + 0.5, pw - 1, ph - 1, 19.5); cr.set_source(bg); cr.set_line_width(1); cr.stroke()
-        cy = y0 + 20
-        for kind, cid, ix, iw in items:
-            x = x0 + ix
+        cr.save(); cr.rectangle(x0, y0, pw, body); cr.clip()      # rows grow / shrink smoothly
+        clip = None
+        for it in items:
+            kind, cid, ix, iw, iy = it[:5]
+            x, y = x0 + ix, y0 + iy
+            cy = y + 15
             if kind == "brand":
                 badge, bcol, badge_col = self.brand()
                 self.text.draw(cr, self.label(), x + 10, cy, 10.5, "bold", bcol)
@@ -739,30 +792,30 @@ class Widget:
                     self.text.draw(cr, badge, x + 15 + self.text.width(cr, self.label(), 10.5, "bold"), cy, 10, "semibold", badge_col)
                 self.regions.append(("brand", None, x, y0, iw, 40))
             elif kind == "div":
-                cr.set_source_rgba(1, 1, 1, 0.12); cr.rectangle(x, y0 + 8, 1, 24); cr.fill()
-            elif kind == "svclabel":
-                self.text.draw(cr, cid, x, cy, 10.5, "bold", (1, 1, 1, 0.45))
+                cr.set_source_rgba(1, 1, 1, 0.12); cr.rectangle(x, y + 3, 1, 24); cr.fill()
+            elif kind == "drawer":
+                self.draw_drawer(cr, cid, x, y, iw, it[5], x0 + it[6])
             elif kind == "clip":
-                cr.save(); cr.rectangle(x, y0, iw, 40); cr.clip()
+                cr.save(); cr.rectangle(x, y, iw, it[5]); cr.clip(); clip = (y, y + it[5])
             elif kind == "unclip":
-                cr.restore()
-            elif kind == "gspan":
-                self.draw_gspan(cr, cid, x, y0 + 5, iw)
+                cr.restore(); clip = None
             elif kind == "ghead":
-                self.draw_ghead(cr, cid, x, y0 + 5, iw, now)
-                self.regions.append(("ghead", cid, x, y0 + 5, iw, 30))
+                self.draw_ghead(cr, cid, x, y, iw, now)
+                self.regions.append(("ghead", cid, x, y, iw, 30))
             elif kind == "chip":
-                self.draw_chip(cr, self.chips[cid], x, y0 + 5, iw, now)
-                self.regions.append(("chip", cid, x, y0 + 5, iw, 30))
+                self.draw_chip(cr, self.chips[cid], x, y, iw, now)
+                if (clip is None or y + 15 < clip[1]) and y + 15 < y0 + body:
+                    self.regions.append(("chip", cid, x, y, iw, 30))
             elif kind == "power":
-                self.draw_power(cr, x, y0 + 5)
-                self.regions.append(("power", None, x, y0 + 5, 30, 30))
+                self.draw_power(cr, x, y)
+                self.regions.append(("power", None, x, y, 30, 30))
             elif kind == "collapse":
-                self.draw_chevron(cr, x, y0 + 5, 24, 30, right=True)
-                self.regions.append(("collapse", None, x, y0 + 5, 24, 30))
+                self.draw_chevron(cr, x, y, 24, 30, right=True)
+                self.regions.append(("collapse", None, x, y, 24, 30))
+        cr.restore()
         if self.mem_h > 1:
-            self.draw_memory(cr, x0, y0 + 37, pw, now)
-        ty = y0 + 38 + self.mem_h
+            self.draw_memory(cr, x0, y0 + body - 3, pw, now)
+        ty = y0 + body - 2 + self.mem_h
         if self.toast_h > 1:
             cr.save(); cr.rectangle(x0, ty, pw, self.toast_h + 2); cr.clip()
             col = self.toast_col
@@ -774,23 +827,29 @@ class Widget:
         cr.pop_group_to_source()
         cr.paint_with_alpha(self.pill_alpha)
 
-    def draw_gspan(self, cr, key, x, y, w):
-        """A segment's capsule: quiet when folded; when open, a drawer edged in the server's colour."""
+    def draw_drawer(self, cr, key, x, y, w, h, notch_x):
+        """The open server's drawer: a panel edged in that server's colour, with a notch pointing at it."""
         import cairo
-        gs = self.gstate.get(key) or {"open": 0.0, "col": (1, 1, 1, 1)}
-        op, col, h = gs["open"], gs["col"], 30
-        rounded(cr, x, y, w, h, 15)
+        gs = self.gstate.get(key) or {"open": 1.0, "col": (1, 1, 1, 1)}
+        col, k = gs["col"], max(0.0, min(1.0, h / max(1.0, getattr(self, "drawer_target", h) or h)))
+        cr.save()
+        rounded(cr, x, y, w, h, 14)
         g = cairo.LinearGradient(0, y, 0, y + h)
-        g.add_color_stop_rgba(0, 1, 1, 1, 0.045 + 0.03 * op)
-        g.add_color_stop_rgba(1, 1, 1, 1, 0.02 + 0.015 * op)
+        g.add_color_stop_rgba(0, 1, 1, 1, 0.045 * k); g.add_color_stop_rgba(1, 1, 1, 1, 0.015 * k)
         cr.set_source(g); cr.fill()
-        if op > 0.02:
-            rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 14.5)
-            lg = cairo.LinearGradient(x, 0, x + w, 0)
-            lg.add_color_stop_rgba(0, col[0], col[1], col[2], 0.55 * op)
-            lg.add_color_stop_rgba(min(1.0, 160.0 / max(w, 1)), col[0], col[1], col[2], 0.22 * op)
-            lg.add_color_stop_rgba(1, col[0], col[1], col[2], 0.12 * op)
-            cr.set_source(lg); cr.set_line_width(1); cr.stroke()
+        # edge: brightest near the notch, fading away from it
+        rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 13.5)
+        lg = cairo.LinearGradient(x, 0, x + w, 0)
+        f = max(0.0, min(1.0, (notch_x - x) / max(1.0, w)))
+        lg.add_color_stop_rgba(0, col[0], col[1], col[2], 0.16 * k)
+        lg.add_color_stop_rgba(f, col[0], col[1], col[2], 0.55 * k)
+        lg.add_color_stop_rgba(1, col[0], col[1], col[2], 0.12 * k)
+        cr.set_source(lg); cr.set_line_width(1); cr.stroke()
+        # notch
+        cr.move_to(notch_x - 6, y + 0.5); cr.line_to(notch_x, y - 5); cr.line_to(notch_x + 6, y + 0.5)
+        cr.set_source_rgba(0.16, 0.165, 0.185, 0.98 * k); cr.fill_preserve()
+        cr.set_source_rgba(col[0], col[1], col[2], 0.55 * k); cr.set_line_width(1); cr.stroke()
+        cr.restore()
 
     def draw_memory(self, cr, x0, y0, pw, now):
         """The memory gauge: one bar per memory pool, every piece of it, out of the machine's real total."""
@@ -857,9 +916,15 @@ class Widget:
         g = next(x_ for x_ in self.groups if x_["key"] == key)
         gs = self.gstate.get(key) or {"open": 0.0, "hover": 0.0, "col": hexc(PALETTE[g["led"]]["mid"]), "ph": 0.0}
         h, op, col = 30, gs["open"], gs["col"]
+        # capsule: quiet when folded; the open one lifts and takes the server's colour
+        rounded(cr, x, y, w, h, 15)
+        bgc = cairo.LinearGradient(0, y, 0, y + h)
+        bgc.add_color_stop_rgba(0, 1, 1, 1, 0.045 + 0.04 * op + gs["hover"]); bgc.add_color_stop_rgba(1, 1, 1, 1, 0.02 + 0.02 * op + gs["hover"])
+        cr.set_source(bgc); cr.fill()
+        if op > 0.02:
+            rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 14.5)
+            cr.set_source_rgba(col[0], col[1], col[2], 0.6 * op); cr.set_line_width(1); cr.stroke()
         cr.save(); cr.rectangle(x, y, w, h); cr.clip()
-        if gs["hover"] > 0.002:
-            rounded(cr, x, y, w, h, 15); cr.set_source_rgba(1, 1, 1, gs["hover"]); cr.fill()
         # status orb with halo (pulses while loading)
         ox, oy = x + 10 + 4.5, y + h / 2
         p = PALETTE[g["led"]]
@@ -886,8 +951,8 @@ class Widget:
             self.text.draw(cr, g["count"], tx, oy, 10, "semibold", (cc[0], cc[1], cc[2], 0.9))
             tx += self.text.width(cr, g["count"], 10, "semibold")
         # folded: one dot per model, then what it's doing
-        if op < 0.98:
-            fa = 1 - op
+        if True:
+            fa = 1.0
             n = min(8, len(g["all"])) if g["kind"] != "sillytavern" else 0
             if n:
                 tx += 8
@@ -1145,8 +1210,35 @@ class Shell:
     def home(self, W):
         x, y, w, h = self.workarea()
         hx = self.w.cfg["x"] if self.w.cfg.get("x") is not None else x + (w - W) / 2
-        hy = self.w.cfg["y"] if self.w.cfg.get("y") is not None else y - M + 4 + SLOT * 54   # stacked, one per server
+        hy = self.w.cfg["y"] if self.w.cfg.get("y") is not None else y - M + 4 + self.stack_offset()   # stacked, one per server
         return hx, hy
+
+    # several pills stack below each other: each one says how tall it is, the ones below make room
+    def stack_offset(self):
+        now = time.time()
+        if SLOT == 0:
+            return 0
+        if now - getattr(self, "_stack_t", 0) > 1.0:
+            self._stack_t, off = now, 0
+            for i in range(SLOT):
+                try:
+                    with open(os.path.join(CFG_DIR, f"height-{i}")) as f:
+                        off += int(f.read().strip() or 40) + 14
+                except Exception:
+                    off += 54
+            self._stack = off
+        return self._stack
+
+    def tell_height(self, H):
+        h = int(H - 2 * M)
+        if abs(h - getattr(self, "_told_h", -99)) >= 2:
+            self._told_h = h
+            try:
+                os.makedirs(CFG_DIR, exist_ok=True)
+                with open(os.path.join(CFG_DIR, f"height-{SLOT}"), "w") as f:
+                    f.write(str(h))
+            except Exception:
+                pass
 
     def place(self, initial=False):
         W, H, _ = self.w.measure()
@@ -1166,8 +1258,14 @@ class Shell:
     def tick(self):
         now = time.time()
         dt = min(0.05, now - self.last_t); self.last_t = now
+        if now - getattr(self, "_wa_t", 0) > 2:          # the screen's width limits the pill's
+            self._wa_t = now
+            wx, wy, ww, wh = self.workarea()
+            self.w.max_w = ww - 2 * M - 16
         self.w.step(dt, now)
         W, H, _ = self.w.measure()
+        if self.w.mode == "pill":
+            self.tell_height(H)
         cur = self.win.get_size()
         if (cur[0], cur[1]) != (W, H):
             self.win.resize(W, H)
@@ -1192,7 +1290,14 @@ class Shell:
                     s["after"]()
         elif self.w.mode == "pill" and self.w.cfg.get("x") is None and not self.dragging:
             hx, hy = self.home(W)       # stay centred while the width changes
-            self.move(hx, self.pos[1] if self.pos else hy)
+            self.move(hx, hy if self.w.cfg.get("y") is None else (self.pos[1] if self.pos else hy))
+        elif self.w.mode == "pill" and not self.dragging and self.pos:
+            # moved by hand: if it grew past the screen's edge, slide it back inside
+            wx, wy, ww, wh = self.workarea()
+            nx = min(self.pos[0], wx + ww - W + M)
+            nx = max(nx, wx - M)
+            if nx != self.pos[0]:
+                self.move(nx, self.pos[1])
         self.area.queue_draw()
         return True
 
@@ -1433,7 +1538,7 @@ class Shell:
             if v.get("kind") == "comfyui":
                 self._item(menu, "<span foreground='#999999'>ComfyUI loads a model when a workflow runs</span>", sensitive=False)
             models = v.get("models") or []
-            for m in models[:25]:
+            for m in models[:400]:
                 nm = esc(m.get("short") or m["id"])
                 if m["state"] == "live":
                     self._item(menu, f"<span foreground='#7CFFA4'>● {nm}   (in memory)</span>", sensitive=False)
@@ -1443,8 +1548,8 @@ class Shell:
                     self._item(menu, f"Load {nm}", lambda mid=m["id"]: self.svc_action(i, "load", mid))
                 else:
                     self._item(menu, f"<span foreground='#999999'>{nm}</span>", sensitive=False)
-            if len(models) > 25:
-                self._item(menu, f"<span foreground='#999999'>…and {len(models) - 25} more</span>", sensitive=False)
+            if len(models) > 400:
+                self._item(menu, f"<span foreground='#999999'>…and {len(models) - 400} more</span>", sensitive=False)
             if not models:
                 self._item(menu, "<span foreground='#999999'>No models found</span>", sensitive=False)
         self._popup(menu, ev, r)
@@ -1725,12 +1830,10 @@ def render_test(path):
         if prep:
             prep(t)
         w.set_hover(hover, t)
-        for i in range(steps):
+        for i in range(steps + max(0, int(t_extra * 60))):
             t += 1 / 60
             w.step(1 / 60, t)
-        for i in range(max(0, int(t_extra * 60))):
-            t += 1 / 60
-            w.step(1 / 60, t)
+            w.measure()          # like the real frame loop: layout targets follow every step
         W, H, _ = w.measure()
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
         w.draw(cairo.Context(surf), t)
@@ -1769,8 +1872,8 @@ def render_test(path):
             {"kind": "a1111", "name": "Forge", "up": False, "state": "unknown", "current": None, "loading": None,
              "models": [], "activity": {"phase": "idle"}, "info": ""}]
     multi = dict(status(lc, current="Qwen3-8B-Q4_K_M", activity={"phase": "writing", "tps": 31}), engine="llama.cpp", single=False, services=svcs)
-    for exp, lab in (("main", "several servers: llama.cpp open, the others folded (orb, in memory/installed, a dot per model)"),
-                     ("svc:0", "A1111 open: its checkpoints; llama.cpp folded but still says it's writing"),
+    for exp, lab in (("main", "several servers: one row of servers (light, in memory / installed, a dot per model); the open one's models below"),
+                     ("svc:0", "A1111 open: its checkpoints in the drawer; llama.cpp still says it's writing"),
                      (None, "everything folded: the whole setup at a glance")):
         w.cfg["expanded"] = exp; w.order = None; w.gstate = {}
         frames.append(frame(lab, multi, t_extra=0.6))
@@ -1812,6 +1915,25 @@ def render_test(path):
     w.cfg["expanded"] = "main"; w.order = None; w.gstate = {}; w.mem_anim = {}; w.mem_h = 0
     frames.append(frame("Windows + RTX: RAM and GPU, each model's weights + context, A1111 / ComfyUI", multi2, t_extra=1.5))
     w.cfg["memory"] = False; w.groups = None
+    # lots of models on a 1150 px wide screen: the drawer wraps, the pill never gets wider than the screen
+    w.max_w = 1150
+    names = ["flux1-dev", "flux1-schnell", "sd3.5-large", "sd3.5-medium", "sdxl-base-1.0", "sdxl-refiner", "juggernautXL_v9",
+             "realvisXL_v4", "dreamshaperXL", "ponyDiffusionV6", "animagineXL3.1", "epicrealism", "majicmix", "absolutereality",
+             "revAnimated", "deliberate_v3", "cyberrealistic", "photon_v1", "ghostmix", "counterfeit-v3", "anything-v5",
+             "meinamix", "chilloutmix", "protogenX", "openjourney", "analog-diffusion", "redshift", "inkpunk", "arcane",
+             "modern-disney", "nitro", "elden-ring", "classic-anim", "spider-verse", "ghibli", "van-gogh", "papercut",
+             "voxel-art", "pixel-art", "wavy"]
+    big = [{"id": f"{n}.safetensors", "name": n, "short": n, "state": "live" if i == 3 else "dead"} for i, n in enumerate(names)]
+    svb = copy.deepcopy(svcs); svb[1]["models"] = big; svb[1]["state"] = "live"
+    sb = dict(multi, services=svb)
+    w.cfg["expanded"] = "svc:1"; w.order = None; w.gstate = {}; w.drawer_h = 0; w.body_h = 40
+    frames.append(frame("ComfyUI open with 40 models on a 1150 px screen: wraps into rows, '+N more' past 5 rows", sb, t_extra=1.2))
+    many = [{"id": f"model-{i}", "name": f"Model-{i}-Q4_K_M", "short": f"Model-{i}", "state": "live" if i in (0, 4) else "dead",
+             "progress": None, "size_gb": 4.0, "fits": True} for i in range(22)]
+    w.cfg["expanded"] = "main"; w.order = None; w.groups = None; w.body_h = 40
+    frames.append(frame("one server, 22 models: wraps under itself instead of running off the screen",
+                        dict(status(many, current="model-0"), engine="llama.cpp", single=False), t_extra=1.2))
+    w.max_w = 0
     w.name = "RTX"; w.order = None
     frames.append(frame("several servers (1,2): each gets its own pill, named", dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
     w.name = ""; w.order = None

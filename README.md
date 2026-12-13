@@ -68,14 +68,15 @@ The installer finds **every** model server address in Hermes's settings (main mo
 
 **Stable Diffusion, ComfyUI, SillyTavern:** the Step 1 installer asks *"Do you also run any of these on this computer: A1111 / Forge, ComfyUI or SillyTavern?"*. Say yes and it sets each up in turn (port, models folder). Already installed? Just run the Step 1 line again.
 
-With more than one server, the pill turns into **one segment per server**:
+With more than one server, the pill turns into **one row of servers** with a **drawer** for the one you open:
 
-![One segment per server](docs/servers.png)
+![One row of servers, the open one's models below](docs/servers.png)
 
 - **The light** next to each name: 🟢 a model is in memory · 🔵 loading · 🟡 running, nothing loaded · 🔴 offline.
 - **The count** is models in memory / models installed (`1/4`). "no models" in red means its folder is empty.
 - **The dots** are one per model, green in memory, red not. A busy server also shows `45%` or `31 t/s`.
-- **Click a server's name** to slide it open and see its models. Click again to fold it. Drag the name to move the pill.
+- **Click a server's name** and its models slide open in the drawer below, edged in its colour, with a notch pointing at it. Click again to close it. Drag a name to move the pill.
+- **Never wider than your screen.** Lots of models wrap onto more rows (up to 5; past that the last one says "+N more" and opens the full list). One server with many models wraps the same way.
 - **Click a model** to load or unload it (A1111 needs `--api`). For ComfyUI you can free VRAM; it loads models itself when a workflow runs.
 
 **Updating:** when a new version is out, a green dot appears on the pill's power button. Open the power menu and click **Update available**: the widget updates itself from GitHub and restarts, keeping your settings. Nothing updates until you click it.
