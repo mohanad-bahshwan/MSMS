@@ -1,0 +1,929 @@
+# HMMS (Hermes MLX Model Status) - always-on-top LED pill for the MLX models on your Mac.
+#   https://github.com/mohanad-bahshwan/HMMS
+#   Click a model        -> menu: Load / Offload / Hide (the server holds one model at a time)
+#   Loading              -> LED and pill flash blue, faster as the weights come in; green flash = locked and loaded
+#   Power button / right-click -> Restart / Stop / Start MLX, choose which models to show
+#   Drag the pill to move it (position is remembered)
+#   Chevron on the right  -> slide the pill away to the right edge; click the arrow tab to bring it back
+#   Follows Hermes: the pill appears while Hermes (CLI or desktop app) runs and disappears when it stops
+#   [ACTIVITY] live model reading the prompt (mint sweep + %) / writing the reply (green shimmer + tokens/s)
+
+param([string]$Base = "", [double]$PollSeconds = 1)
+$ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Net.Http
+
+# ---------- config ----------
+$cfgDir  = Join-Path $env:APPDATA "HMMS"
+$cfgPath = Join-Path $cfgDir "config.json"
+New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+$script:cfg = @{ hidden = @(); left = $null; top = $null; collapsed = $false
+                 server = "http://localhost:8090"; follow_hermes = $false; hermes_gateway = $false }
+if (Test-Path $cfgPath) {
+    try {
+        $j = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        if ($j.hidden) { $script:cfg.hidden = @($j.hidden) }
+        $script:cfg.left = $j.left; $script:cfg.top = $j.top
+        if ($j.collapsed) { $script:cfg.collapsed = $true }
+        if ($j.server) { $script:cfg.server = $j.server }
+        if ($j.follow_hermes) { $script:cfg.follow_hermes = $true }
+        if ($j.hermes_gateway) { $script:cfg.hermes_gateway = $true }
+    } catch {}
+}
+if (-not $Base) { $Base = $script:cfg.server.TrimEnd("/") }
+function Save-Config { $script:cfg | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8 }
+
+# ---------- look ----------
+$ICON = "Segoe Fluent Icons, Segoe MDL2 Assets"
+$FONT = "Segoe UI Variable Text, Segoe UI"
+$PALETTE = @{
+    live    = @{ hi = "#D8FFE2"; mid = "#2EE36A"; lo = "#0A6A2B"; glow = "#33FF77"; label = "LIVE" }
+    loading = @{ hi = "#D6ECFF"; mid = "#2F8CFF"; lo = "#0B3C8F"; glow = "#3FA0FF"; label = "LOADING" }
+    dead    = @{ hi = "#FFC2C2"; mid = "#F0353A"; lo = "#6E0B0E"; glow = "#FF3B40"; label = "OFFLOADED" }
+    unknown = @{ hi = "#E0E0E0"; mid = "#7E7E86"; lo = "#2E2E33"; glow = "#000000"; label = "NO SIGNAL" }
+}
+function C($hex) { [System.Windows.Media.ColorConverter]::ConvertFromString($hex) }
+function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
+
+[xml]$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HMMS" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Grid Margin="18,10,18,22">
+    <Border x:Name="Pill" CornerRadius="22" Padding="6,5,5,5" BorderThickness="1">
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#F2232429" Offset="0"/>
+          <GradientStop Color="#F2121316" Offset="1"/>
+        </LinearGradientBrush>
+      </Border.Background>
+      <Border.BorderBrush>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#40FFFFFF" Offset="0"/>
+          <GradientStop Color="#10FFFFFF" Offset="1"/>
+        </LinearGradientBrush>
+      </Border.BorderBrush>
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="22" ShadowDepth="4" Direction="270" Opacity="0.55" Color="#000000"/>
+      </Border.Effect>
+      <StackPanel>
+        <StackPanel x:Name="TopRow" Orientation="Horizontal">
+          <Border x:Name="Brand" CornerRadius="16" Padding="10,0,8,0" VerticalAlignment="Stretch" Background="Transparent" Cursor="SizeAll">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock x:Name="BrandText" Text="MLX" FontFamily="$FONT" FontSize="10.5" FontWeight="Bold" Foreground="#73FFFFFF" VerticalAlignment="Center"/>
+              <TextBlock x:Name="BrandBadge" Text="" FontFamily="$FONT" FontSize="10" FontWeight="SemiBold" Margin="5,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+            </StackPanel>
+          </Border>
+          <Rectangle Width="1" Margin="2,7,6,7" Fill="#1FFFFFFF"/>
+          <StackPanel x:Name="Chips" Orientation="Horizontal"/>
+          <Rectangle Width="1" Margin="4,7,4,7" Fill="#1FFFFFFF"/>
+          <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Background="Transparent" Cursor="Hand" ToolTip="MLX controls">
+            <TextBlock x:Name="PowerGlyph" Text="&#xE7E8;" FontFamily="$ICON" FontSize="13" Foreground="#B3FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <Border x:Name="CollapseBtn" Width="24" Height="30" CornerRadius="12" Background="Transparent" Cursor="Hand" ToolTip="Hide to the right" Margin="1,0,0,0">
+            <TextBlock Text="&#xE76C;" FontFamily="$ICON" FontSize="11" Foreground="#80FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+        </StackPanel>
+        <Border x:Name="Toast" Height="0" Opacity="0" ClipToBounds="True">
+          <TextBlock x:Name="ToastText" FontFamily="$FONT" FontSize="11.5" Margin="12,2,12,3" TextTrimming="CharacterEllipsis"
+                     HorizontalAlignment="Center" Foreground="#CCFFFFFF"
+                     MaxWidth="{Binding ActualWidth, ElementName=TopRow}"/>
+        </Border>
+      </StackPanel>
+    </Border>
+    <Border x:Name="Tab" Visibility="Collapsed" Width="26" Height="46" CornerRadius="14,0,0,14" BorderThickness="1,1,0,1"
+            HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="Hand" ToolTip="Show HMMS">
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#F2232429" Offset="0"/>
+          <GradientStop Color="#F2121316" Offset="1"/>
+        </LinearGradientBrush>
+      </Border.Background>
+      <Border.BorderBrush>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#40FFFFFF" Offset="0"/>
+          <GradientStop Color="#10FFFFFF" Offset="1"/>
+        </LinearGradientBrush>
+      </Border.BorderBrush>
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="16" ShadowDepth="3" Direction="200" Opacity="0.5"/>
+      </Border.Effect>
+      <TextBlock x:Name="TabGlyph" Text="&#xE76B;" FontFamily="$ICON" FontSize="12" Foreground="#CCFFFFFF"
+                 HorizontalAlignment="Center" VerticalAlignment="Center" Margin="2,0,0,0"/>
+    </Border>
+    <Popup x:Name="Menu" PlacementTarget="{Binding ElementName=PowerBtn}" Placement="Bottom" HorizontalOffset="-190"
+           VerticalOffset="6" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+      <Border Margin="12,0,12,16" CornerRadius="14" Padding="6" BorderThickness="1" BorderBrush="#26FFFFFF" MinWidth="230">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#FA26272C" Offset="0"/>
+            <GradientStop Color="#FA16171A" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="20" ShadowDepth="5" Direction="270" Opacity="0.6"/>
+        </Border.Effect>
+        <StackPanel x:Name="MenuItems"/>
+      </Border>
+    </Popup>
+    <Popup x:Name="ModelMenu" Placement="Bottom" HorizontalOffset="-12" VerticalOffset="4"
+           StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+      <Border Margin="12,0,12,16" CornerRadius="14" Padding="6" BorderThickness="1" BorderBrush="#26FFFFFF" MinWidth="230">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#FA26272C" Offset="0"/>
+            <GradientStop Color="#FA16171A" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="20" ShadowDepth="5" Direction="270" Opacity="0.6"/>
+        </Border.Effect>
+        <StackPanel x:Name="ModelMenuItems"/>
+      </Border>
+    </Popup>
+  </Grid>
+</Window>
+"@
+$win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+foreach ($n in "Pill","TopRow","Brand","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
+    Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
+}
+
+# ---------- small animation helpers ----------
+function Dur($ms) { [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($ms)) }
+function Ease { $e = New-Object System.Windows.Media.Animation.CubicEase; $e.EasingMode = "EaseOut"; $e }
+function Animate-Double($target, $prop, $to, $ms) {
+    $a = [System.Windows.Media.Animation.DoubleAnimation]::new($to, (Dur $ms)); $a.EasingFunction = (Ease)
+    $target.BeginAnimation($prop, $a)
+}
+function Animate-Color($target, $prop, $hex, $ms) {
+    $a = [System.Windows.Media.Animation.ColorAnimation]::new((C $hex), (Dur $ms)); $a.EasingFunction = (Ease)
+    $target.BeginAnimation($prop, $a)
+}
+function Set-Hover($el, $normal, $hover) {
+    $el.Background = B $normal
+    $el.Tag = @{ normal = $normal; hover = $hover; data = $el.Tag }
+    $el.Add_MouseEnter({ param($s, $e) Animate-Color $s.Background ([System.Windows.Media.SolidColorBrush]::ColorProperty) $s.Tag.hover 120 })
+    $el.Add_MouseLeave({ param($s, $e) Animate-Color $s.Background ([System.Windows.Media.SolidColorBrush]::ColorProperty) $s.Tag.normal 200 })
+}
+
+# ---------- toast ----------
+$script:toastUntil = [DateTime]::MinValue
+function Show-Toast($text, $kind = "info") {
+    $col = @{ info = "#D9FFFFFF"; ok = "#7CFFA4"; warn = "#FFC94D"; err = "#FF7A7E" }[$kind]
+    $ToastText.Text = $text
+    $ToastText.Foreground = B $col
+    Animate-Double $Toast ([System.Windows.FrameworkElement]::HeightProperty) 22 220
+    Animate-Double $Toast ([System.Windows.UIElement]::OpacityProperty) 1 220
+    $script:toastUntil = [DateTime]::Now.AddSeconds(4)
+    $script:hoverInfo = $false
+}
+# hovering a chip slides out the info line with the model's full name (the chip keeps its short name)
+$script:hoverInfo = $false; $script:hoverId = $null
+$DOT = "  " + [char]0x00B7 + "  "
+function Hover-Text($m) {
+    $t = "$($m.name)$DOT$($PALETTE[$m.state].label)$DOT$($m.size_gb) GB"
+    if (-not $m.fits) { $t += "$DOT" + "too big" }
+    return $t
+}
+function Show-HoverInfo($id) {
+    $chip = $script:chipMap[$id]; if (-not $chip -or $id.StartsWith("<")) { return }
+    if ($script:toastUntil -ne [DateTime]::MinValue) { return }   # a real message is showing: don't cover it
+    $script:hoverId = $id; $script:hoverInfo = $true
+    $ToastText.Text = Hover-Text $chip.model
+    $ToastText.Foreground = B "#CCFFFFFF"
+    Animate-Double $Toast ([System.Windows.FrameworkElement]::HeightProperty) 22 180
+    Animate-Double $Toast ([System.Windows.UIElement]::OpacityProperty) 1 180
+}
+function Hide-HoverInfo($id) {
+    if ($script:hoverInfo -and $script:hoverId -eq $id) { Hide-Toast; $script:hoverInfo = $false; $script:hoverId = $null }
+}
+function Hide-Toast {
+    Animate-Double $Toast ([System.Windows.FrameworkElement]::HeightProperty) 0 260
+    Animate-Double $Toast ([System.Windows.UIElement]::OpacityProperty) 0 200
+    $script:toastUntil = [DateTime]::MinValue
+}
+
+# ---------- LED chips ----------
+$script:chipMap = @{}        # id -> @{ root; stops; fx; core; name; lock; state }
+$script:order = ""
+
+function New-Chip($m) {
+    $root = New-Object System.Windows.Controls.Border
+    $root.CornerRadius = 16; $root.Padding = "9,5,12,5"; $root.Margin = "1,0,1,0"; $root.Cursor = "Hand"
+    $root.BorderThickness = 1; $root.BorderBrush = B "#00FFC23A"
+    $root.Tag = $m.id
+    Set-Hover $root "#00FFFFFF" "#14FFFFFF"
+    $root.Add_MouseEnter({ param($s, $e) Show-HoverInfo $s.Tag.data })
+    $root.Add_MouseLeave({ param($s, $e) Hide-HoverInfo $s.Tag.data })
+    $root.RenderTransform = New-Object System.Windows.Media.TranslateTransform
+
+    $sp = New-Object System.Windows.Controls.StackPanel; $sp.Orientation = "Horizontal"
+
+    # LED: soft halo + glass bulb with specular highlight
+    $g = New-Object System.Windows.Controls.Grid; $g.Width = 14; $g.Height = 14; $g.VerticalAlignment = "Center"
+    $core = New-Object System.Windows.Shapes.Ellipse
+    $rg = New-Object System.Windows.Media.RadialGradientBrush
+    $rg.GradientOrigin = "0.38,0.32"; $rg.Center = "0.45,0.42"; $rg.RadiusX = 0.62; $rg.RadiusY = 0.62
+    $p = $PALETTE.unknown
+    $s0 = [System.Windows.Media.GradientStop]::new((C $p.hi), 0)
+    $s1 = [System.Windows.Media.GradientStop]::new((C $p.mid), 0.5)
+    $s2 = [System.Windows.Media.GradientStop]::new((C $p.lo), 1)
+    $rg.GradientStops.Add($s0); $rg.GradientStops.Add($s1); $rg.GradientStops.Add($s2)
+    $core.Fill = $rg; $core.Stroke = B "#66000000"; $core.StrokeThickness = 0.8
+    $fx = New-Object System.Windows.Media.Effects.DropShadowEffect
+    $fx.ShadowDepth = 0; $fx.BlurRadius = 16; $fx.Opacity = 0; $fx.Color = C $p.glow
+    $core.Effect = $fx
+    $shine = New-Object System.Windows.Shapes.Ellipse
+    $shine.Width = 5; $shine.Height = 3; $shine.Margin = "0,2.5,3,0"; $shine.VerticalAlignment = "Top"; $shine.HorizontalAlignment = "Center"
+    $shine.Fill = B "#A6FFFFFF"; $shine.IsHitTestVisible = $false
+    $g.Children.Add($core) | Out-Null; $g.Children.Add($shine) | Out-Null
+
+    $name = New-Object System.Windows.Controls.TextBlock
+    $name.Text = $m.name; if ($m.short) { $name.Text = $m.short }; $name.FontFamily = $FONT; $name.FontSize = 12.5; $name.Margin = "8,0,0,0"; $name.VerticalAlignment = "Center"
+    $name.Foreground = B "#99FFFFFF"
+
+    $lock = New-Object System.Windows.Controls.TextBlock
+    $lock.Text = [char]0xE72E; $lock.FontFamily = $ICON; $lock.FontSize = 10; $lock.Margin = "6,1,0,0"
+    $lock.VerticalAlignment = "Center"; $lock.Foreground = B "#66FFFFFF"; $lock.Visibility = "Collapsed"
+
+    $sp.Children.Add($g) | Out-Null; $sp.Children.Add($name) | Out-Null; $sp.Children.Add($lock) | Out-Null
+
+    # [ACTIVITY] small label after the name ("Reading 76%", "41 t/s") + a light sweep across the chip
+    $act = New-Object System.Windows.Controls.TextBlock
+    $act.FontFamily = $FONT; $act.FontSize = 10.5; $act.FontWeight = "SemiBold"; $act.Margin = "7,1,0,0"
+    $act.VerticalAlignment = "Center"; $act.Foreground = B "#FF6FF5C8"; $act.Visibility = "Collapsed"
+    $sp.Children.Add($act) | Out-Null
+    $sweepBrush = New-Object System.Windows.Media.LinearGradientBrush
+    $sweepBrush.StartPoint = "0,0.5"; $sweepBrush.EndPoint = "1,0.5"
+    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#006FF5C8"), 0.30))
+    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#386FF5C8"), 0.50))
+    $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#006FF5C8"), 0.70))
+    $sweepMove = New-Object System.Windows.Media.TranslateTransform -1, 0
+    $sweepBrush.RelativeTransform = $sweepMove
+    $sweep = New-Object System.Windows.Shapes.Rectangle
+    $sweep.Fill = $sweepBrush; $sweep.RadiusX = 12; $sweep.RadiusY = 12; $sweep.Margin = "-9,-5,-12,-5"
+    $sweep.Opacity = 0; $sweep.IsHitTestVisible = $false
+    # [/ACTIVITY]
+
+    # load progress: a thin blue bar that fills as the weights come into memory
+    $bar = New-Object System.Windows.Shapes.Rectangle
+    $bar.Height = 2; $bar.RadiusX = 1; $bar.RadiusY = 1; $bar.VerticalAlignment = "Bottom"; $bar.Margin = "22,0,0,-3"
+    $bar.Fill = B "#FF3FA0FF"; $bar.Opacity = 0; $bar.IsHitTestVisible = $false
+    $bar.RenderTransformOrigin = "0,0.5"
+    $barScale = New-Object System.Windows.Media.ScaleTransform 0, 1
+    $bar.RenderTransform = $barScale
+    $barFx = New-Object System.Windows.Media.Effects.DropShadowEffect
+    $barFx.ShadowDepth = 0; $barFx.BlurRadius = 6; $barFx.Color = C "#3FA0FF"; $barFx.Opacity = 0.9
+    $bar.Effect = $barFx
+
+    $cell = New-Object System.Windows.Controls.Grid
+    $cell.Children.Add($sweep) | Out-Null   # [ACTIVITY]
+    $cell.Children.Add($sp) | Out-Null; $cell.Children.Add($bar) | Out-Null
+    $root.Child = $cell
+
+    $root.Add_MouseLeftButtonUp({ param($s, $e) Chip-Click $s.Tag.data; $e.Handled = $true })
+    $root.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })   # don't start a window drag from a chip
+
+    $root.Opacity = 0
+    Animate-Double $root ([System.Windows.UIElement]::OpacityProperty) 1 300
+    return @{ root = $root; stops = @($s0, $s1, $s2); fx = $fx; core = $core; name = $name; lock = $lock;
+              bar = $bar; barScale = $barScale; rev = -1; state = $null; model = $m;
+              act = $act; sweep = $sweep; sweepMove = $sweepMove; actPhase = "idle" }
+}
+
+function Set-ChipState($chip, $m, $serverUp) {
+    $chip.model = $m
+    $state = $m.state
+    if ($m.short -and $chip.name.Text -ne $m.short) { $chip.name.Text = $m.short }
+    if ($script:hoverInfo -and $script:hoverId -eq $m.id) { $ToastText.Text = Hover-Text $m }
+    if ($m.fits) { $chip.lock.Visibility = "Collapsed" } else { $chip.lock.Visibility = "Visible" }
+
+    $prev = $chip.state
+    if ($state -eq "loading") {
+        Set-BarColor $chip "#3FA0FF"
+        $prog = 0.0; if ($m.progress -ne $null) { $prog = [double]$m.progress }
+        Animate-Double $chip.bar ([System.Windows.UIElement]::OpacityProperty) 1 200
+        Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) ([Math]::Max(0.04, $prog)) 350
+        $bucket = [int][Math]::Min(4, [Math]::Floor($prog * 5))
+        if ($bucket -ne $chip.rev -or $prev -ne "loading") {
+            $chip.rev = $bucket
+            Rev-Led $chip $bucket
+        }
+        $script:revBucket = [Math]::Max($script:revBucket, $bucket)
+        $script:anyLoading = $true
+    } elseif ($prev -eq "loading") {
+        Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) 1 250
+        Animate-Double $chip.bar ([System.Windows.UIElement]::OpacityProperty) 0 600
+        $chip.rev = -1
+    }
+    if ($prev -eq $state) { return }
+    $chip.state = $state
+    if ($state -eq "live" -and $prev -ne $null -and $prev -ne "live" -and $prev -ne "unknown") { Lock-In $chip }
+    $p = $PALETTE[$state]
+    $cp = [System.Windows.Media.GradientStop]::ColorProperty
+    Animate-Color $chip.stops[0] $cp $p.hi 450
+    Animate-Color $chip.stops[1] $cp $p.mid 450
+    Animate-Color $chip.stops[2] $cp $p.lo 450
+    Animate-Color $chip.fx ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) $p.glow 450
+    $op = [System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty
+    if ($state -eq "unknown") { Animate-Double $chip.fx $op 0 300 } elseif ($state -eq "dead") { Animate-Double $chip.fx $op 0.55 450 } else { Animate-Double $chip.fx $op 0.95 450 }
+
+    if ($state -ne "loading") { $chip.core.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) }
+    $fg = [System.Windows.Media.SolidColorBrush]::ColorProperty
+    if ($state -eq "live") { $chip.name.FontWeight = "SemiBold"; Animate-Color $chip.name.Foreground $fg "#FFFFFFFF" 300 }
+    elseif ($state -eq "loading") { $chip.name.FontWeight = "Normal"; Animate-Color $chip.name.Foreground $fg "#FFBFE0FF" 300 }
+    else { $chip.name.FontWeight = "Normal"; Animate-Color $chip.name.Foreground $fg "#8CFFFFFF" 300 }
+}
+
+# ---------- rev up (blue) and lock-in (green) ----------
+# pulse period per fifth of the load: idle rev -> redline
+$REV_MS = @(720, 520, 360, 240, 150)
+function Pulse($ms, $from, $to) {
+    $a = [System.Windows.Media.Animation.DoubleAnimation]::new($from, $to, (Dur $ms))
+    $a.AutoReverse = $true; $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $a.EasingFunction = New-Object System.Windows.Media.Animation.SineEase
+    return $a
+}
+function Rev-Led($chip, $bucket) {
+    $chip.core.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Pulse $REV_MS[$bucket] 1.0 0.3))
+}
+
+$script:pillFx = New-Object System.Windows.Media.Effects.DropShadowEffect
+$script:pillFx.BlurRadius = 22; $script:pillFx.ShadowDepth = 4; $script:pillFx.Direction = 270
+$script:pillFx.Opacity = 0.55; $script:pillFx.Color = C "#000000"
+$Pill.Effect = $script:pillFx
+$script:pillMode = "calm"; $script:lockUntil = [DateTime]::MinValue
+
+function Pill-Rev($bucket) {
+    $fx = $script:pillFx
+    Animate-Color $fx ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) "#3FA0FF" 250
+    Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::ShadowDepthProperty) 0 250
+    Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty) (20 + 4 * $bucket) 300
+    $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, (Pulse $REV_MS[$bucket] 0.95 0.2))
+    Animate-Color $Pill.BorderBrush.GradientStops[0] ([System.Windows.Media.GradientStop]::ColorProperty) "#AA6FB8FF" 300
+}
+function Pill-Calm {
+    $fx = $script:pillFx
+    $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, $null)
+    Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty) 0.55 500
+    Animate-Color $fx ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) "#000000" 600
+    Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::ShadowDepthProperty) 4 500
+    Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty) 22 500
+    Animate-Color $Pill.BorderBrush.GradientStops[0] ([System.Windows.Media.GradientStop]::ColorProperty) "#40FFFFFF" 500
+}
+function Key-Doubles($pairs) {
+    # $pairs: @(@(ms, value), ...)
+    $k = New-Object System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames
+    foreach ($p in $pairs) {
+        $k.KeyFrames.Add([System.Windows.Media.Animation.LinearDoubleKeyFrame]::new($p[1], [System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds($p[0])))) | Out-Null
+    }
+    return $k
+}
+function Key-Colors($pairs) {
+    $k = New-Object System.Windows.Media.Animation.ColorAnimationUsingKeyFrames
+    foreach ($p in $pairs) {
+        $k.KeyFrames.Add([System.Windows.Media.Animation.LinearColorKeyFrame]::new((C $p[1]), [System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds($p[0])))) | Out-Null
+    }
+    return $k
+}
+function Lock-In($chip) {
+    # green double-flash on the pill + a glow burst on the LED: locked and loaded
+    $fx = $script:pillFx
+    $script:pillMode = "lock"; $script:lockUntil = [DateTime]::Now.AddMilliseconds(1700)
+    $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty,
+        (Key-Colors @(@(0, "#33FF77"), @(1100, "#33FF77"), @(1700, "#000000"))))
+    $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty,
+        (Key-Doubles @(@(0, 1.0), @(170, 0.25), @(340, 1.0), @(510, 0.25), @(680, 1.0), @(1700, 0.55))))
+    $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty,
+        (Key-Doubles @(@(0, 30), @(1100, 30), @(1700, 22))))
+    $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::ShadowDepthProperty,
+        (Key-Doubles @(@(0, 0), @(1100, 0), @(1700, 4))))
+    $Pill.BorderBrush.GradientStops[0].BeginAnimation([System.Windows.Media.GradientStop]::ColorProperty,
+        (Key-Colors @(@(0, "#CC7CFFA4"), @(1100, "#997CFFA4"), @(1700, "#40FFFFFF"))))
+    $chip.fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty,
+        (Key-Doubles @(@(0, 16), @(150, 34), @(700, 16))))
+    $chip.fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty,
+        (Key-Doubles @(@(0, 1.0), @(700, 0.95))))
+}
+
+function Set-BarColor($chip, $hex) {
+    Animate-Color $chip.bar.Fill ([System.Windows.Media.SolidColorBrush]::ColorProperty) ("#FF" + $hex.TrimStart("#")) 250
+    Animate-Color $chip.bar.Effect ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) $hex 250
+}
+
+# ---------- [ACTIVITY] reading / writing ----------
+function Set-Activity($chip, $a) {
+    $phase = "idle"
+    if ($a -and $chip.state -eq "live") { $phase = $a.phase }
+    $op = [System.Windows.UIElement]::OpacityProperty
+    $fxOp = [System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty
+    if ($phase -eq "reading") {
+        if ($a.progress -ne $null) { $chip.act.Text = "Reading $([int]([double]$a.progress * 100))%" } else { $chip.act.Text = "Reading..." }
+        $chip.act.Foreground = B "#FF6FF5C8"; $chip.act.Visibility = "Visible"
+        if ($chip.actPhase -ne "reading") {
+            $sw = [System.Windows.Media.Animation.DoubleAnimation]::new(-1, 1, (Dur 1100))
+            $sw.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+            $chip.sweepMove.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $sw)
+            Animate-Double $chip.sweep $op 1 250
+            Set-BarColor $chip "#6FF5C8"
+            Animate-Double $chip.bar $op 1 200
+            $chip.fx.BeginAnimation($fxOp, $null)
+        }
+        $p = 0.06; if ($a.progress -ne $null) { $p = [Math]::Max(0.06, [double]$a.progress) }
+        Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) $p 300
+        $script:anyReading = $true
+    } elseif ($phase -eq "writing") {
+        $chip.act.Text = "$([Math]::Round([double]$a.tps)) t/s"
+        $chip.act.Foreground = B "#FF9DFFB8"; $chip.act.Visibility = "Visible"
+        if ($chip.actPhase -ne "writing") {
+            Animate-Double $chip.sweep $op 0 300
+            Animate-Double $chip.barScale ([System.Windows.Media.ScaleTransform]::ScaleXProperty) 1 200
+            Animate-Double $chip.bar $op 0 500
+            $chip.fx.BeginAnimation($fxOp, (Pulse 260 1.0 0.45))
+        }
+    } elseif ($chip.actPhase -ne "idle") {
+        $chip.act.Visibility = "Collapsed"
+        Animate-Double $chip.sweep $op 0 300
+        $chip.sweepMove.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
+        Animate-Double $chip.bar $op 0 400
+        $chip.fx.BeginAnimation($fxOp, $null)
+        if ($chip.state -eq "live") { Animate-Double $chip.fx $fxOp 0.95 300 }
+    }
+    $chip.actPhase = $phase
+}
+function Pill-Read {
+    $fx = $script:pillFx
+    Animate-Color $fx ([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty) "#3EF0B8" 300
+    Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::ShadowDepthProperty) 0 300
+    Animate-Double $fx ([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty) 22 300
+    $fx.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, (Pulse 900 0.75 0.2))
+    Animate-Color $Pill.BorderBrush.GradientStops[0] ([System.Windows.Media.GradientStop]::ColorProperty) "#996FF5C8" 300
+}
+# ---------- [/ACTIVITY] ----------
+
+function Shake($el) {
+    $k = New-Object System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames
+    $i = 0
+    foreach ($x in 0, -6, 6, -4, 4, -2, 0) {
+        $k.KeyFrames.Add([System.Windows.Media.Animation.LinearDoubleKeyFrame]::new($x, [System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds(55 * $i)))) | Out-Null
+        $i++
+    }
+    $el.RenderTransform.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $k)
+}
+
+# ---------- arming (click twice to confirm) ----------
+$script:armed = $null; $script:armedUntil = [DateTime]::MinValue
+function Arm($key, $el) {
+    Disarm
+    $script:armed = $key; $script:armedUntil = [DateTime]::Now.AddSeconds(3)
+    if ($el) { Animate-Color $el.BorderBrush ([System.Windows.Media.SolidColorBrush]::ColorProperty) "#CCFFC23A" 150 }
+    $script:armedEl = $el
+}
+function Disarm {
+    if ($script:armedEl) { Animate-Color $script:armedEl.BorderBrush ([System.Windows.Media.SolidColorBrush]::ColorProperty) "#00FFC23A" 250 }
+    $script:armed = $null; $script:armedEl = $null
+}
+
+function Chip-Click($id) {
+    if ($id.StartsWith("<")) { Build-Menu; $Menu.IsOpen = $true; return }
+    $chip = $script:chipMap[$id]; if (-not $chip) { return }
+    if ($script:last -eq $null) { Show-Toast "Can't reach the Mac" "err"; Shake $chip.root; return }
+    $Menu.IsOpen = $false
+    Build-ModelMenu $chip.model
+    $ModelMenu.PlacementTarget = $chip.root
+    $ModelMenu.IsOpen = $true
+}
+
+function Build-ModelMenu($m) {
+    $box = $ModelMenuItems
+    $box.Children.Clear()
+    $s = $script:last
+    $p = $PALETTE[$m.state]
+
+    # header: name + state line
+    $h = New-Object System.Windows.Controls.StackPanel; $h.Margin = "12,8,12,6"
+    $t1 = New-Object System.Windows.Controls.TextBlock
+    $t1.Text = $m.name; $t1.FontFamily = $FONT; $t1.FontSize = 13; $t1.FontWeight = "SemiBold"; $t1.Foreground = B "#F2FFFFFF"
+    $t2 = New-Object System.Windows.Controls.TextBlock
+    $st = $p.label
+    if ($m.state -eq "loading" -and $m.progress -ne $null) { $st = "LOADING  $([int]([double]$m.progress * 100))%" }
+    $t2.Text = "$st   -   $($m.size_gb) GB"; $t2.FontFamily = $FONT; $t2.FontSize = 10.5; $t2.FontWeight = "SemiBold"
+    $t2.Foreground = B $p.mid; $t2.Margin = "0,2,0,0"
+    $h.Children.Add($t1) | Out-Null; $h.Children.Add($t2) | Out-Null
+    $box.Children.Add($h) | Out-Null
+    New-MenuSep $box
+
+    if ($s.server -eq "stopped") {
+        New-MenuRow ([char]0xE71A) "MLX is stopped" "none" "#99FFFFFF" $false $box | Out-Null
+        New-MenuRow ([char]0xE768) "Start MLX" "do:start" "#7CFFA4" $true $box | Out-Null
+    } elseif ($s.server -eq "unhealthy") {
+        New-MenuRow ([char]0xE7BA) "MLX crashed" "none" "#FF8A8E" $false $box | Out-Null
+        New-MenuRow ([char]0xE72C) "Restart MLX" "do:restart" "#E6FFFFFF" $true $box | Out-Null
+    } elseif (-not $m.fits) {
+        New-MenuRow ([char]0xE72E) "Too big: $($m.size_gb) GB on a $($s.mem_gb) GB Mac" "none" "#FF8A8E" $false $box | Out-Null
+    } elseif ($m.state -eq "live") {
+        New-MenuRow ([char]0xE898) "Offload" "offload:$($m.id)" "#FF8A8E" $true $box | Out-Null
+    } elseif ($m.state -eq "loading") {
+        New-MenuRow ([char]0xE895) "Revving up..." "none" "#6FB8FF" $false $box | Out-Null
+    } elseif ($s.server -ne "up") {
+        New-MenuRow ([char]0xE895) "MLX is starting..." "none" "#FFC94D" $false $box | Out-Null
+    } else {
+        New-MenuRow ([char]0xE768) "Load" "load:$($m.id)" "#6FB8FF" $true $box | Out-Null
+        $cur = @($s.models | Where-Object { $_.state -eq "live" -and $_.id -ne $m.id })
+        if ($cur.Count -gt 0) {
+            $n = New-Object System.Windows.Controls.TextBlock
+            $n.Text = "Unloads $($cur[0].name)"; $n.FontFamily = $FONT; $n.FontSize = 10.5
+            $n.Foreground = B "#73FFFFFF"; $n.Margin = "48,-3,12,4"
+            $box.Children.Add($n) | Out-Null
+        }
+    }
+    New-MenuSep $box
+    New-MenuRow ([char]0xE739) "Hide from pill" "hide:$($m.id)" "#B3FFFFFF" $true $box | Out-Null
+}
+
+# ---------- menu ----------
+function New-MenuRow($glyph, $text, $key, $color = "#E6FFFFFF", $enabled = $true, $box = $null) {
+    if ($box -eq $null) { $box = $MenuItems }
+    $row = New-Object System.Windows.Controls.Border
+    $row.CornerRadius = 8; $row.Padding = "10,7,14,7"; $row.Tag = $key
+    $row.BorderThickness = 1; $row.BorderBrush = B "#00FFC23A"
+    $g = New-Object System.Windows.Controls.StackPanel; $g.Orientation = "Horizontal"
+    $ic = New-Object System.Windows.Controls.TextBlock
+    $ic.Text = $glyph; $ic.FontFamily = $ICON; $ic.FontSize = 13; $ic.Width = 26; $ic.VerticalAlignment = "Center"; $ic.Foreground = B $color
+    $tx = New-Object System.Windows.Controls.TextBlock
+    $tx.Text = $text; $tx.FontFamily = $FONT; $tx.FontSize = 12.5; $tx.VerticalAlignment = "Center"; $tx.Foreground = B $color
+    $g.Children.Add($ic) | Out-Null; $g.Children.Add($tx) | Out-Null
+    $row.Child = $g
+    if ($enabled) {
+        $row.Cursor = "Hand"
+        Set-Hover $row "#00FFFFFF" "#1AFFFFFF"
+        $row.Add_MouseLeftButtonUp({ param($s, $e) Menu-Click $s $s.Tag.data })
+    } else { $row.Opacity = 0.55; $row.Tag = @{ data = $key } }
+    $box.Children.Add($row) | Out-Null
+    return $row
+}
+function New-MenuHeader($text) {
+    $t = New-Object System.Windows.Controls.TextBlock
+    $t.Text = $text.ToUpper(); $t.FontFamily = $FONT; $t.FontSize = 10; $t.FontWeight = "SemiBold"
+    $t.Foreground = B "#66FFFFFF"; $t.Margin = "12,8,12,4"
+    $MenuItems.Children.Add($t) | Out-Null
+}
+function New-MenuSep($box = $null) {
+    if ($box -eq $null) { $box = $MenuItems }
+    $r = New-Object System.Windows.Shapes.Rectangle; $r.Height = 1; $r.Fill = B "#1AFFFFFF"; $r.Margin = "8,5,8,5"
+    $box.Children.Add($r) | Out-Null
+}
+
+function Build-Menu {
+    $MenuItems.Children.Clear()
+    $s = $script:last
+    $server = "unreachable"; if ($s) { $server = $s.server }
+    $label = @{ up = "Running"; unhealthy = "Crashed - restart it"; stopped = "Stopped"; down = "Starting"; starting = "Starting"; unreachable = "Mac unreachable" }[$server]
+    New-MenuHeader "MLX server  -  $label"
+    $online = ($s -ne $null)
+    New-MenuRow ([char]0xE72C) "Restart MLX" "restart" "#E6FFFFFF" $online | Out-Null
+    if ($server -eq "stopped") { New-MenuRow ([char]0xE768) "Start MLX" "start" "#7CFFA4" $online | Out-Null }
+    else { New-MenuRow ([char]0xE71A) "Stop MLX" "stop" "#FF8A8E" $online | Out-Null }
+    New-MenuSep
+    New-MenuHeader "Show in pill"
+    $ids = @()
+    if ($s) { $ids = @($s.models | ForEach-Object { $_.id }) }
+    $ids += @($script:cfg.hidden | Where-Object { $ids -notcontains $_ })
+    foreach ($id in $ids) {
+        $shown = ($script:cfg.hidden -notcontains $id)
+        $glyph = [char]0xE739; $col = "#80FFFFFF"
+        if ($shown) { $glyph = [char]0xE73A; $col = "#E6FFFFFF" }
+        New-MenuRow $glyph ($id.Split("/")[-1]) "toggle:$id" $col | Out-Null
+    }
+    New-MenuSep
+    New-MenuRow ([char]0xE81D) "Reset position" "reset" | Out-Null
+    New-MenuRow ([char]0xE711) "Close widget" "exit" "#B3FFFFFF" | Out-Null
+}
+
+function Menu-Click($row, $key) {
+    switch -Wildcard ($key) {
+        "toggle:*" {
+            $id = $key.Substring(7)
+            if ($script:cfg.hidden -contains $id) { $script:cfg.hidden = @($script:cfg.hidden | Where-Object { $_ -ne $id }) }
+            else { $script:cfg.hidden = @($script:cfg.hidden) + $id }
+            Save-Config; $script:order = ""; Render; Build-Menu
+        }
+        "load:*"    { $ModelMenu.IsOpen = $false; Send-Action "load" $key.Substring(5) }
+        "offload:*" { $ModelMenu.IsOpen = $false; Send-Action "offload" $key.Substring(8) }
+        "hide:*"    {
+            $ModelMenu.IsOpen = $false
+            $script:cfg.hidden = @($script:cfg.hidden) + $key.Substring(5); Save-Config; $script:order = ""; Render
+        }
+        "do:*"      { $ModelMenu.IsOpen = $false; Send-Action $key.Substring(3) $null }
+        "none"      { }
+        "reset" { $script:cfg.left = $null; $script:cfg.top = $null; Save-Config; Place-Window; $Menu.IsOpen = $false }
+        "exit"  { $win.Close() }   # quits until next login (or run it again)
+        default {
+            # restart / stop / start: click twice to confirm
+            if ($script:armed -eq "act:$key" -and [DateTime]::Now -lt $script:armedUntil) {
+                Disarm; $Menu.IsOpen = $false; Send-Action $key $null
+            } else {
+                Arm "act:$key" $row
+                $word = @{ restart = "restart"; stop = "stop"; start = "start" }[$key]
+                $row.Child.Children[1].Text = "Click again to $word"
+            }
+        }
+    }
+}
+
+$PowerBtn.Tag = $null
+Set-Hover $PowerBtn "#00FFFFFF" "#1FFFFFFF"
+$PowerBtn.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
+$PowerBtn.Add_MouseLeftButtonUp({ param($s, $e) Build-Menu; $Menu.IsOpen = -not $Menu.IsOpen; $e.Handled = $true })
+$win.Add_MouseRightButtonUp({ param($s, $e) if (-not $script:cfg.collapsed) { Build-Menu; $Menu.IsOpen = $true } })
+# clicks inside the popup bubble to the window: stop them from starting a window drag
+$Menu.Child.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
+$Menu.Child.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true })
+$ModelMenu.Child.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
+$ModelMenu.Child.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true })
+
+# ---------- window placement + drag ----------
+function Place-Window {
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    if ($script:cfg.collapsed) {
+        $Pill.Visibility = "Collapsed"; $Tab.Visibility = "Visible"; $win.UpdateLayout()
+        $win.Top = $wa.Top - 6
+        if ($script:cfg.top -ne $null) { $win.Top = $script:cfg.top }
+        $win.Left = Dock-Left
+        return
+    }
+    if ($script:cfg.left -ne $null -and $script:cfg.top -ne $null) { $win.Left = $script:cfg.left; $win.Top = $script:cfg.top }
+    else { $win.Left = $wa.Left + ($wa.Width - $win.ActualWidth) / 2; $win.Top = $wa.Top - 6 }
+}
+$win.Add_Loaded({ Place-Window })
+$win.Add_MouseLeftButtonDown({
+    param($s, $e)
+    if ($script:cfg.collapsed -or $script:sliding) { return }
+    $l0 = $win.Left; $t0 = $win.Top
+    try { $win.DragMove() } catch {}
+    if ([Math]::Abs($win.Left - $l0) + [Math]::Abs($win.Top - $t0) -gt 2) {
+        $script:cfg.left = $win.Left; $script:cfg.top = $win.Top; Save-Config
+    }
+})
+# keep the pill centred while its width changes, unless the user moved it
+$win.Add_SizeChanged({ param($s, $e) if ($script:cfg.left -eq $null -and $e.WidthChanged -and -not $script:cfg.collapsed -and -not $script:sliding) { $win.Left = $win.Left - ($e.NewSize.Width - $e.PreviousSize.Width) / 2 } })
+
+# ---------- hide to the right edge / bring back ----------
+$script:sliding = $false; $script:slideGen = 0
+function Slide-Left($to, $ms, $after) {
+    $script:sliding = $true; $script:slideGen++
+    $a = [System.Windows.Media.Animation.DoubleAnimation]::new($win.Left, $to, (Dur $ms))
+    $e = New-Object System.Windows.Media.Animation.CubicEase; $e.EasingMode = "EaseInOut"; $a.EasingFunction = $e
+    $script:slideAfter = $after; $script:slideTo = $to
+    $a.Add_Completed({
+        $win.BeginAnimation([System.Windows.Window]::LeftProperty, $null)
+        $win.Left = $script:slideTo
+        $gen = $script:slideGen; $cb = $script:slideAfter; $script:slideAfter = $null
+        if ($cb) { & $cb }
+        if ($script:slideGen -eq $gen) { $script:sliding = $false }   # no follow-up slide started
+    })
+    $win.BeginAnimation([System.Windows.Window]::LeftProperty, $a)
+}
+function Dock-Left { $wa = [System.Windows.SystemParameters]::WorkArea; return $wa.Right - $win.ActualWidth + 18 }
+function Home-Left {
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    if ($script:cfg.left -ne $null) { return $script:cfg.left }
+    return $wa.Left + ($wa.Width - $win.ActualWidth) / 2
+}
+function Collapse-Widget {
+    if ($script:sliding) { return }
+    $Menu.IsOpen = $false; $ModelMenu.IsOpen = $false
+    $script:cfg.collapsed = $true; Save-Config
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    Animate-Double $Pill ([System.Windows.UIElement]::OpacityProperty) 0 260
+    Slide-Left ($wa.Right + 10) 320 {
+        $Pill.Visibility = "Collapsed"; $Tab.Visibility = "Visible"; $Tab.Opacity = 1
+        $win.UpdateLayout()
+        $wa2 = [System.Windows.SystemParameters]::WorkArea
+        $win.Left = $wa2.Right + 10
+        Slide-Left (Dock-Left) 260 $null
+    }
+}
+function Expand-Widget {
+    if ($script:sliding) { return }
+    $script:cfg.collapsed = $false; Save-Config
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    Slide-Left ($wa.Right + 10) 200 {
+        $Tab.Visibility = "Collapsed"; $Pill.Visibility = "Visible"
+        $Pill.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null); $Pill.Opacity = 0
+        $win.UpdateLayout()
+        $wa2 = [System.Windows.SystemParameters]::WorkArea
+        $win.Left = $wa2.Right + 10
+        Animate-Double $Pill ([System.Windows.UIElement]::OpacityProperty) 1 380
+        Slide-Left (Home-Left) 380 $null
+    }
+}
+Set-Hover $CollapseBtn "#00FFFFFF" "#1FFFFFFF"
+$CollapseBtn.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
+$CollapseBtn.Add_MouseLeftButtonUp({ param($s, $e) Collapse-Widget; $e.Handled = $true })
+$Tab.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
+$Tab.Add_MouseLeftButtonUp({ param($s, $e) Expand-Widget; $e.Handled = $true })
+$TabGlyph.Foreground = B "#CCFFFFFF"
+$TabGlyph.RenderTransform = New-Object System.Windows.Media.TranslateTransform
+$Tab.Add_MouseEnter({ Animate-Color $TabGlyph.Foreground ([System.Windows.Media.SolidColorBrush]::ColorProperty) "#FFFFFFFF" 120
+                      Animate-Double $TabGlyph.RenderTransform ([System.Windows.Media.TranslateTransform]::XProperty) -3 160 })
+$Tab.Add_MouseLeave({ Animate-Color $TabGlyph.Foreground ([System.Windows.Media.SolidColorBrush]::ColorProperty) "#CCFFFFFF" 200
+                      Animate-Double $TabGlyph.RenderTransform ([System.Windows.Media.TranslateTransform]::XProperty) 0 200 })
+
+# ---------- render ----------
+$script:last = $null
+$script:lastError = $null
+function Render {
+    $s = $script:last
+    $models = @()
+    if ($s) { $models = @($s.models | Where-Object { $script:cfg.hidden -notcontains $_.id }) }
+    $order = ($models | ForEach-Object { $_.id }) -join "|"
+    if ($s -eq $null) { $order = "<offline>" }
+    if ($models.Count -eq 0 -and $s) { $order = "<empty>" }
+
+    if ($order -ne $script:order) {
+        $script:order = $order
+        $Chips.Children.Clear(); $script:chipMap = @{}
+        if ($s -eq $null) {
+            $c = New-Chip @{ id = "<offline>"; name = "Mac unreachable"; state = "unknown"; size_gb = 0; fits = $true }
+            $script:chipMap["<offline>"] = $c; $Chips.Children.Add($c.root) | Out-Null
+        } elseif ($models.Count -eq 0) {
+            $c = New-Chip @{ id = "<empty>"; name = "No models shown"; state = "unknown"; size_gb = 0; fits = $true }
+            $script:chipMap["<empty>"] = $c; $Chips.Children.Add($c.root) | Out-Null
+        } else {
+            foreach ($m in $models) { $c = New-Chip $m; $script:chipMap[$m.id] = $c; $Chips.Children.Add($c.root) | Out-Null }
+        }
+    }
+    if ($s -eq $null) {
+        Set-ChipState $script:chipMap["<offline>"] ([pscustomobject]@{ id = "Can't reach $Base"; name = ""; state = "unknown"; size_gb = 0; fits = $true }) $false
+        $BrandText.Foreground = B "#59FFFFFF"; $BrandBadge.Visibility = "Collapsed"
+        if ($script:pillMode -ne "calm") { $script:pillMode = "calm"; Pill-Calm }
+        return
+    }
+    $script:anyLoading = $false; $script:revBucket = 0
+    if ($models.Count -eq 0) {
+        Set-ChipState $script:chipMap["<empty>"] ([pscustomobject]@{ id = "Open the power menu to choose models"; name = ""; state = "unknown"; size_gb = 0; fits = $true }) $true
+    } else {
+        foreach ($m in $models) { Set-ChipState $script:chipMap[$m.id] $m ($s.server -eq "up") }
+    }
+    # [ACTIVITY]
+    $script:anyReading = $false
+    if ($ACTIVITY) {
+        foreach ($m in $models) {
+            $a = $null; if ($m.id -eq $s.current) { $a = $s.activity }
+            Set-Activity $script:chipMap[$m.id] $a
+        }
+    }
+    # [/ACTIVITY]
+    if ($script:anyLoading) {
+        if ($script:pillMode -ne "rev:$($script:revBucket)") { $script:pillMode = "rev:$($script:revBucket)"; Pill-Rev $script:revBucket }
+    } elseif ($script:pillMode -eq "lock" -and [DateTime]::Now -lt $script:lockUntil) {
+    } elseif ($script:anyReading) {
+        if ($script:pillMode -ne "read") { $script:pillMode = "read"; Pill-Read }   # [ACTIVITY]
+    } elseif ($script:pillMode -ne "calm") { $script:pillMode = "calm"; Pill-Calm }
+    switch ($s.server) {
+        "up"        { $BrandText.Foreground = B "#73FFFFFF"; $BrandBadge.Visibility = "Collapsed"; $Brand.ToolTip = "MLX server running" }
+        "stopped"   { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "OFF"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "MLX server stopped" }
+        "unhealthy" { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "CRASHED"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "MLX crashed: $($s.error)`nRestart it from the power menu" }
+        default     { $BrandText.Foreground = B "#FFC94D"; $BrandBadge.Text = "..."; $BrandBadge.Foreground = B "#FFC94D"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "MLX server starting" }
+    }
+    # announce the end of an action the helper finished (load done, restart done, ...)
+    $a = $s.action
+    if ($a -and $a.ts -and $a.ts -ne $script:seenActionTs -and -not $a.busy -and $a.message) {
+        if ($script:seenActionTs -ne $null) { if ($a.ok) { Show-Toast $a.message "ok" } else { Show-Toast $a.message "err" } }
+        $script:seenActionTs = $a.ts
+    } elseif ($script:seenActionTs -eq $null -and $a) { $script:seenActionTs = $a.ts }
+}
+$script:seenActionTs = $null
+
+# ---------- networking (all async: the UI never blocks) ----------
+$http = New-Object System.Net.Http.HttpClient
+$http.Timeout = [TimeSpan]::FromSeconds(3)
+$script:pollTask = $null; $script:actTask = $null
+$script:nextPoll = [DateTime]::MinValue; $script:fails = 0
+
+function Send-Action($kind, $model) {
+    $url = "$Base/action/$kind"
+    if ($model) { $url += "?model=" + [Uri]::EscapeDataString($model) }
+    $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $url)
+    $req.Headers.Add("X-ModelState", "1")
+    $script:actTask = $http.SendAsync($req)
+    $verb = @{ load = "Loading"; offload = "Offloading"; restart = "Restarting MLX"; stop = "Stopping MLX"; start = "Starting MLX" }[$kind]
+    if ($model) { Show-Toast "$verb $($model.Split('/')[-1])..." "warn" } else { Show-Toast "$verb..." "warn" }
+    $script:nextPoll = [DateTime]::Now
+}
+
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(200)
+$timer.Add_Tick({
+    if ($script:pollTask -ne $null -and $script:pollTask.IsCompleted) {
+        $ok = $false
+        if ($script:pollTask.Status -eq "RanToCompletion") {
+            try { $script:last = $script:pollTask.Result | ConvertFrom-Json; $script:fails = 0; $ok = $true } catch {}
+        }
+        if (-not $ok) { $script:fails++; if ($script:fails -ge 3) { $script:last = $null } }
+        $script:pollTask = $null
+        Render
+    }
+    if ($script:pollTask -eq $null -and $script:visible -and [DateTime]::Now -ge $script:nextPoll) {
+        $script:nextPoll = [DateTime]::Now.AddSeconds($PollSeconds)
+        $script:pollTask = $http.GetStringAsync("$Base/status")
+    }
+    if ($script:actTask -ne $null -and $script:actTask.IsCompleted) {
+        if ($script:actTask.Status -eq "RanToCompletion") {
+            $resp = $script:actTask.Result
+            $body = $null
+            try { $body = $resp.Content.ReadAsStringAsync().Result | ConvertFrom-Json } catch {}
+            if ($body -and -not $body.ok) { Show-Toast $body.message "err" }
+            elseif ($body) { Show-Toast "$($body.message)..." "warn" }
+        } else { Show-Toast "Couldn't reach the Mac" "err" }
+        $script:actTask = $null
+    }
+    if ($script:armed -and [DateTime]::Now -ge $script:armedUntil) { Disarm; if (-not $Menu.IsOpen) { Hide-Toast } else { Build-Menu } }
+    if ($script:toastUntil -ne [DateTime]::MinValue -and [DateTime]::Now -ge $script:toastUntil) { Hide-Toast }
+})
+$timer.Start()
+
+# ---------- follow Hermes: show the pill only while Hermes runs ----------
+# A background runspace lists processes every 1.5 s (WMI is too slow for the UI thread).
+# Counts: python/hermes processes running Hermes (hermes_cli, the hermes launcher, the desktop app).
+# The always-on "gateway run" counts only if hermes_gateway is true in the config.
+$script:hermes = [hashtable]::Synchronized(@{ running = $false; ready = $false; stop = $false })
+$script:visible = $true
+if ($script:cfg.follow_hermes) {
+    $script:visible = $false
+    $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+    $rs.SessionStateProxy.SetVariable("H", $script:hermes)
+    $rs.SessionStateProxy.SetVariable("IncludeGateway", [bool]$script:cfg.hermes_gateway)
+    $script:watcher = [powershell]::Create(); $script:watcher.Runspace = $rs
+    $script:watcher.AddScript({
+        while (-not $H.stop) {
+            try {
+                $n = 0
+                $procs = @(Get-CimInstance Win32_Process -ErrorAction Stop -Filter "Name LIKE 'python%' OR Name LIKE '%hermes%' OR ExecutablePath LIKE '%NousResearch%'")
+                # the always-on gateway and everything it starts don't count (unless asked)
+                $skip = @{}
+                if (-not $IncludeGateway) {
+                    foreach ($p in $procs) { if ("$($p.CommandLine)" -match 'gateway\s+run') { $skip[[int]$p.ProcessId] = $true } }
+                    do {
+                        $added = $false
+                        foreach ($p in $procs) {
+                            if (-not $skip.ContainsKey([int]$p.ProcessId) -and $skip.ContainsKey([int]$p.ParentProcessId)) { $skip[[int]$p.ProcessId] = $true; $added = $true }
+                        }
+                    } while ($added)
+                }
+                foreach ($p in $procs) {
+                    if ($skip.ContainsKey([int]$p.ProcessId)) { continue }
+                    $cl = "$($p.ExecutablePath) $($p.CommandLine)"
+                    $isHermes = ($cl -match 'hermes_cli') -or ($p.Name -match '^hermes') -or ($p.ExecutablePath -match 'NousResearch\.Hermes')
+                    if (-not $isHermes) { continue }
+                    if ($p.Name -match '^python' -and $cl -notmatch 'hermes') { continue }
+                    $n++
+                }
+                $H.running = ($n -gt 0)
+                $H.ready = $true
+            } catch { }
+            Start-Sleep -Milliseconds 1500
+        }
+    }) | Out-Null
+    $script:watcher.BeginInvoke() | Out-Null
+}
+
+$root = $win.Content
+$root.RenderTransform = New-Object System.Windows.Media.TranslateTransform
+function Reveal {
+    $script:visible = $true
+    $root.Opacity = 0; $root.RenderTransform.Y = -14
+    $win.Show(); Place-Window
+    Animate-Double $root ([System.Windows.UIElement]::OpacityProperty) 1 350
+    Animate-Double $root.RenderTransform ([System.Windows.Media.TranslateTransform]::YProperty) 0 420
+    $script:nextPoll = [DateTime]::Now
+}
+function Vanish {
+    $script:visible = $false
+    $Menu.IsOpen = $false; $ModelMenu.IsOpen = $false
+    $a = [System.Windows.Media.Animation.DoubleAnimation]::new(0, (Dur 300))
+    $a.Add_Completed({ if (-not $script:visible) { $win.Hide() } })
+    $root.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $a)
+    Animate-Double $root.RenderTransform ([System.Windows.Media.TranslateTransform]::YProperty) -14 300
+}
+$hermesTimer = New-Object System.Windows.Threading.DispatcherTimer
+$hermesTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+$hermesTimer.Add_Tick({
+    if (-not $script:hermes.ready) { return }
+    if ($script:hermes.running -and -not $script:visible) { Reveal }
+    elseif (-not $script:hermes.running -and $script:visible) { Vanish }
+})
+if ($script:cfg.follow_hermes) { $hermesTimer.Start() }
+
+# ---------- run ----------
+$app = New-Object System.Windows.Application
+$app.ShutdownMode = "OnExplicitShutdown"
+$win.Add_Closed({ $script:hermes.stop = $true; $app.Shutdown() })
+Render
+if ($script:visible) { $win.Show() }
+$app.Run() | Out-Null
+$timer.Stop(); $hermesTimer.Stop(); $http.Dispose()

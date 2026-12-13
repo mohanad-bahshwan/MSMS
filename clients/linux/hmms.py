@@ -1,0 +1,1067 @@
+#!/usr/bin/env python3
+"""HMMS (Hermes MLX Model Status) for Linux: an always-on-top LED pill for the MLX models on your Mac.
+https://github.com/mohanad-bahshwan/HMMS
+
+  Click a model            -> menu: Load / Offload / Hide (full name in the menu header)
+  Hover a model            -> its full name slides out under the pill
+  Power button / right-click -> Restart / Stop / Start MLX, choose which models to show
+  Chevron on the right     -> slide the pill away to the right edge; click the arrow tab to bring it back
+  Drag the pill to move it (position is remembered)
+  Follows Hermes (if chosen at install): appears while Hermes runs, disappears when it stops
+
+Needs Python 3 with PyGObject (GTK 3) and pycairo. Runs through XWayland on Wayland desktops,
+so it can stay on top and place itself. `--render-test out.png` draws sample states without GTK.
+"""
+import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
+
+DEFAULT_BASE = "http://localhost:8090"
+BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
+POLL = 1.0
+ACTIVITY = True   # [ACTIVITY] set to False to turn off the reading/writing indicator
+M = 16            # transparent margin around the pill, room for its glow
+TAB_W, TAB_H = 26, 46
+CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "hmms")
+CFG_PATH = os.path.join(CFG_DIR, "config.json")
+
+def hexc(h, a=1.0):
+    h = h.lstrip("#")
+    if len(h) == 8:
+        a, h = int(h[:2], 16) / 255, h[2:]
+    return (int(h[0:2], 16) / 255, int(h[2:4], 16) / 255, int(h[4:6], 16) / 255, a)
+
+PALETTE = {
+    "live":    {"hi": "#D8FFE2", "mid": "#2EE36A", "lo": "#0A6A2B", "glow": "#33FF77", "label": "LIVE"},
+    "loading": {"hi": "#D6ECFF", "mid": "#2F8CFF", "lo": "#0B3C8F", "glow": "#3FA0FF", "label": "LOADING"},
+    "dead":    {"hi": "#FFC2C2", "mid": "#F0353A", "lo": "#6E0B0E", "glow": "#FF3B40", "label": "OFFLOADED"},
+    "unknown": {"hi": "#E0E0E0", "mid": "#7E7E86", "lo": "#2E2E33", "glow": "#000000", "label": "NO SIGNAL"},
+}
+GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.55, "unknown": 0.0}
+REV_MS = [720, 520, 360, 240, 150]          # rev-up pulse per fifth of the load: idle -> redline
+BLUE, MINT, GREEN, BLACK = hexc("#3FA0FF"), hexc("#6FF5C8"), hexc("#33FF77"), hexc("#000000")
+DOT = "  ·  "
+
+# ---------- small math ----------
+def lerp(a, b, t): return a + (b - a) * t
+def lerp_c(a, b, t): return tuple(lerp(x, y, t) for x, y in zip(a, b))
+def approach(cur, target, dt, rate=9.0): return cur + (target - cur) * (1 - math.exp(-dt * rate))
+def approach_c(cur, target, dt, rate=9.0):
+    k = 1 - math.exp(-dt * rate)
+    return tuple(c + (t - c) * k for c, t in zip(cur, target))
+def ease_io(t): return 4 * t ** 3 if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+def pulse(phase, hi, lo): return lerp(lo, hi, 0.5 + 0.5 * math.cos(2 * math.pi * phase))
+def keyframes(pairs, t):
+    if t <= pairs[0][0]:
+        return pairs[0][1]
+    for (t0, v0), (t1, v1) in zip(pairs, pairs[1:]):
+        if t <= t1:
+            return lerp(v0, v1, (t - t0) / (t1 - t0))
+    return pairs[-1][1]
+
+def rounded(cr, x, y, w, h, r, left=True, right=True):
+    r = min(r, h / 2, w / 2)
+    cr.new_sub_path()
+    if right:
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0); cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    else:
+        cr.line_to(x + w, y); cr.line_to(x + w, y + h)
+    if left:
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi); cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    else:
+        cr.line_to(x, y + h); cr.line_to(x, y)
+    cr.close_path()
+
+# ---------- text: Pango when available (nicer), cairo toy text otherwise ----------
+class Text:
+    def __init__(self):
+        self.pango = None
+        try:
+            import gi
+            gi.require_version("Pango", "1.0"); gi.require_version("PangoCairo", "1.0")
+            from gi.repository import Pango, PangoCairo
+            self.pango = (Pango, PangoCairo)
+        except Exception:
+            pass
+
+    def _layout(self, cr, text, px, weight):
+        Pango, PangoCairo = self.pango
+        lay = PangoCairo.create_layout(cr)
+        fd = Pango.FontDescription.from_string("Sans")
+        fd.set_absolute_size(px * Pango.SCALE)
+        fd.set_weight({"bold": Pango.Weight.BOLD, "semibold": Pango.Weight.SEMIBOLD}.get(weight, Pango.Weight.NORMAL))
+        lay.set_font_description(fd)
+        lay.set_text(text, -1)
+        return lay
+
+    def _toy(self, cr, px, weight):
+        import cairo
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL,
+                            cairo.FONT_WEIGHT_BOLD if weight in ("bold", "semibold") else cairo.FONT_WEIGHT_NORMAL)
+        cr.set_font_size(px)
+
+    def width(self, cr, text, px, weight="normal"):
+        if not text:
+            return 0
+        if self.pango:
+            return self._layout(cr, text, px, weight).get_pixel_size()[0]
+        self._toy(cr, px, weight)
+        return cr.text_extents(text).x_advance
+
+    def draw(self, cr, text, x, yc, px, weight, rgba):
+        cr.set_source_rgba(*rgba)
+        if self.pango:
+            lay = self._layout(cr, text, px, weight)
+            w, h = lay.get_pixel_size()
+            cr.move_to(x, yc - h / 2)
+            self.pango[1].show_layout(cr, lay)
+        else:
+            self._toy(cr, px, weight)
+            fe = cr.font_extents()
+            cr.move_to(x, yc + (fe[0] - fe[1]) / 2)
+            cr.show_text(text)
+
+    def fit(self, cr, text, px, weight, max_w):
+        if self.width(cr, text, px, weight) <= max_w:
+            return text
+        while len(text) > 1 and self.width(cr, text + "…", px, weight) > max_w:
+            text = text[:-1]
+        return text + "…"
+
+# ---------- one model chip ----------
+class Chip:
+    def __init__(self, m):
+        self.id, self.model, self.state = m["id"], m, None
+        p = PALETTE["unknown"]
+        self.hi, self.mid, self.lo, self.glow = (hexc(p[k]) for k in ("hi", "mid", "lo", "glow"))
+        self.glow_amt, self.led_alpha, self.bright = 0.0, 1.0, 0.55
+        self.rev, self.phase, self.lock_t = -1, 0.0, None
+        self.bar, self.bar_alpha, self.bar_col = 0.0, 0.0, BLUE
+        self.act, self.act_text, self.sweep_alpha, self.sweep_t, self.shimmer = "idle", "", 0.0, 0.0, 0.0
+        self.hover, self.hovering, self.appear, self.shake_t = 0.0, False, 0.0, None
+
+    def update(self, m, app, now):
+        prev, st = self.state, m["state"]
+        self.model = m
+        if st == "loading":
+            prog = float(m.get("progress") or 0)
+            self.rev = min(4, int(prog * 5))
+            app.any_loading = True
+            app.rev_bucket = max(app.rev_bucket, self.rev)
+        elif prev == "loading":
+            self.rev = -1
+        if prev != st:
+            self.state = st
+            if st == "live" and prev not in (None, "live", "unknown"):
+                self.lock_t = now
+                app.lock_t = now
+
+    def set_activity(self, a, app):   # [ACTIVITY]
+        phase = a.get("phase", "idle") if (a and self.state == "live") else "idle"
+        if phase == "reading":
+            p = a.get("progress")
+            self.act_text = f"Reading {int(float(p) * 100)}%" if p is not None else "Reading…"
+            app.any_reading = True
+        elif phase == "writing":
+            self.act_text = f"{round(float(a.get('tps') or 0))} t/s"
+        else:
+            self.act_text = ""
+        self.act = phase
+        self.act_prog = a.get("progress") if a else None
+
+    def step(self, dt, now):
+        st = self.state or "unknown"
+        p = PALETTE[st]
+        self.hi = approach_c(self.hi, hexc(p["hi"]), dt, 7)
+        self.mid = approach_c(self.mid, hexc(p["mid"]), dt, 7)
+        self.lo = approach_c(self.lo, hexc(p["lo"]), dt, 7)
+        self.glow = approach_c(self.glow, hexc(p["glow"]) if st != "unknown" else self.glow, dt, 7)
+        if self.act == "writing":
+            self.shimmer += dt / (2 * 0.26)
+            self.glow_amt = pulse(self.shimmer, 1.0, 0.45)
+        else:
+            self.glow_amt = approach(self.glow_amt, GLOW_AMT[st], dt, 6)
+        if st == "loading" and self.rev >= 0:
+            self.phase += dt / (2 * REV_MS[self.rev] / 1000)
+            self.led_alpha = pulse(self.phase, 1.0, 0.3)
+        else:
+            self.led_alpha = approach(self.led_alpha, 1.0, dt, 10)
+        self.bright = approach(self.bright, 1.0 if st == "live" else 0.55, dt, 8)
+        # progress bar: blue while loading, mint while reading the prompt
+        if st == "loading":
+            target, alpha, col = max(0.04, float(self.model.get("progress") or 0)), 1.0, BLUE
+        elif self.act == "reading":
+            target, alpha, col = max(0.06, float(self.act_prog or 0)), 1.0, MINT
+        else:
+            target, alpha, col = (1.0 if self.bar_alpha > 0.05 else 0.0), 0.0, self.bar_col
+        self.bar = approach(self.bar, target, dt, 8)
+        self.bar_alpha = approach(self.bar_alpha, alpha, dt, 6 if alpha else 3)
+        self.bar_col = approach_c(self.bar_col, col, dt, 8)
+        if self.act == "reading":
+            self.sweep_t += dt / 1.1
+        self.sweep_alpha = approach(self.sweep_alpha, 1.0 if self.act == "reading" else 0.0, dt, 6)
+        self.hover = approach(self.hover, 0.08 if self.hovering else 0.0, dt, 14)
+        self.appear = approach(self.appear, 1.0, dt, 7)
+
+    def label(self):
+        return self.model.get("short") or self.model.get("name") or self.id
+
+    def width(self, w, cr):
+        x = 9 + 14 + 8 + w.text.width(cr, self.label(), 12.5, "semibold" if self.state == "live" else "normal")
+        if not self.model.get("fits", True):
+            x += 6 + 9
+        if self.act_text:
+            x += 7 + w.text.width(cr, self.act_text, 10.5, "bold")
+        return x + 12
+
+# ---------- the widget: state + drawing, no GTK here ----------
+class Widget:
+    def __init__(self):
+        self.text = Text()
+        self.cfg = {"hidden": [], "x": None, "y": None, "collapsed": False,
+                    "server": None, "follow_hermes": False, "hermes_gateway": False}
+        try:
+            with open(CFG_PATH) as f:
+                self.cfg.update(json.load(f))
+        except Exception:
+            pass
+        self.last, self.fails, self.chips, self.order = None, 0, {}, None
+        self.any_loading = self.any_reading = False
+        self.rev_bucket, self.lock_t, self.pill_phase = 0, None, 0.0
+        self.pill_col, self.pill_a, self.pill_spread, self.pill_offy = BLACK, 0.55, 22.0, 4.0
+        self.border_col = hexc("#40FFFFFF")
+        self.toast_text, self.toast_col, self.toast_until, self.toast_h = "", hexc("#D9FFFFFF"), 0, 0.0
+        self.hover_id, self.hover_info = None, False
+        self.seen_action = None
+        self.mode = "collapsed" if self.cfg.get("collapsed") else "pill"
+        self.pill_alpha = 1.0
+        self.regions = []
+        self.hover_region = None
+        self.size = (200, 72)
+        self.win_alpha = 1.0
+
+    def save(self):
+        try:
+            os.makedirs(CFG_DIR, exist_ok=True)
+            with open(CFG_PATH, "w") as f:
+                json.dump(self.cfg, f)
+        except Exception:
+            pass
+
+    # ----- status from the Mac -----
+    def on_status(self, s, now):
+        if s is None:
+            self.fails += 1
+            if self.fails >= 3:
+                self.last = None
+        else:
+            self.fails, self.last = 0, s
+        s = self.last
+        models = [m for m in (s["models"] if s else []) if m["id"] not in self.cfg["hidden"]]
+        order = "<offline>" if s is None else ("<empty>" if not models else "|".join(m["id"] for m in models))
+        if order != self.order:
+            self.order, old, self.chips = order, self.chips, {}
+            if s is None:
+                self.chips["<offline>"] = Chip({"id": "<offline>", "name": "Mac unreachable", "state": "unknown"})
+            elif not models:
+                self.chips["<empty>"] = Chip({"id": "<empty>", "name": "No models shown", "state": "unknown"})
+            else:
+                for m in models:
+                    self.chips[m["id"]] = old.get(m["id"]) or Chip(m)
+        self.any_loading = self.any_reading = False
+        self.rev_bucket = 0
+        if s is None or not models:
+            for c in self.chips.values():
+                c.update(dict(c.model, state="unknown"), self, now)
+            return
+        for m in models:
+            self.chips[m["id"]].update(m, self, now)
+        if ACTIVITY:   # [ACTIVITY]
+            for m in models:
+                self.chips[m["id"]].set_activity(s.get("activity") if m["id"] == s.get("current") else None, self)
+        if self.hover_info and self.hover_id in self.chips:
+            self.toast_text = self.hover_text(self.chips[self.hover_id].model)
+        a = s.get("action") or {}
+        if a.get("ts") and a["ts"] != self.seen_action and not a.get("busy") and a.get("message"):
+            if self.seen_action is not None:
+                self.toast(a["message"], "ok" if a.get("ok") else "err")
+            self.seen_action = a["ts"]
+        elif self.seen_action is None:
+            self.seen_action = a.get("ts", 0)
+
+    # ----- messages under the pill -----
+    def toast(self, text, kind="info", now=None):
+        self.toast_text = text
+        self.toast_col = hexc({"info": "#D9FFFFFF", "ok": "#7CFFA4", "warn": "#FFC94D", "err": "#FF7A7E"}[kind])
+        self.toast_until = (now or time.time()) + 4
+        self.hover_info = False
+
+    def hover_text(self, m):
+        t = f"{m.get('name', m['id'])}{DOT}{PALETTE[m['state']]['label']}{DOT}{m.get('size_gb', '?')} GB"
+        return t + (DOT + "too big" if not m.get("fits", True) else "")
+
+    def set_hover(self, chip_id, now):
+        for c in self.chips.values():
+            c.hovering = (c.id == chip_id)
+        if chip_id and not chip_id.startswith("<") and chip_id in self.chips:
+            if self.toast_until > now:
+                return
+            self.hover_id, self.hover_info = chip_id, True
+            self.toast_text, self.toast_col = self.hover_text(self.chips[chip_id].model), hexc("#CCFFFFFF")
+        elif self.hover_info:
+            self.hover_info, self.hover_id = False, None
+
+    # ----- animation -----
+    def step(self, dt, now):
+        for c in self.chips.values():
+            c.step(dt, now)
+        lock_age = now - self.lock_t if self.lock_t and now >= self.lock_t else 99
+        if self.any_loading:
+            b = self.rev_bucket
+            self.pill_phase += dt / (2 * REV_MS[b] / 1000)
+            col, self.pill_a = BLUE, pulse(self.pill_phase, 0.95, 0.2)
+            spread, offy, border = 20 + 4 * b, 0, hexc("#AA6FB8FF")
+        elif lock_age < 1.7:
+            self.pill_a = keyframes([(0, 1), (.17, .25), (.34, 1), (.51, .25), (.68, 1), (1.7, .55)], lock_age)
+            col = GREEN if lock_age < 1.1 else lerp_c(GREEN, BLACK, (lock_age - 1.1) / 0.6)
+            spread, offy = keyframes([(0, 30), (1.1, 30), (1.7, 22)], lock_age), keyframes([(0, 0), (1.1, 0), (1.7, 4)], lock_age)
+            border = hexc("#CC7CFFA4") if lock_age < 1.1 else lerp_c(hexc("#CC7CFFA4"), hexc("#40FFFFFF"), (lock_age - 1.1) / 0.6)
+        elif self.any_reading:   # [ACTIVITY]
+            self.pill_phase += dt / (2 * 0.9)
+            col, self.pill_a, spread, offy, border = MINT, pulse(self.pill_phase, 0.75, 0.2), 22, 0, hexc("#996FF5C8")
+        else:
+            col, spread, offy, border = BLACK, 22, 4, hexc("#40FFFFFF")
+            self.pill_a = approach(self.pill_a, 0.55, dt, 5)
+        self.pill_col = approach_c(self.pill_col, col, dt, 10)
+        self.pill_spread = approach(self.pill_spread, spread, dt, 8)
+        self.pill_offy = approach(self.pill_offy, offy, dt, 8)
+        self.border_col = approach_c(self.border_col, border, dt, 8)
+        showing = self.hover_info or self.toast_until > now
+        self.toast_h = approach(self.toast_h, 22.0 if showing and self.toast_text else 0.0, dt, 14)
+
+    # ----- layout + drawing -----
+    def brand(self):
+        s = self.last
+        if s is None:
+            return "", hexc("#59FFFFFF"), None
+        return {"up": ("", hexc("#73FFFFFF"), None), "stopped": ("OFF", hexc("#FF7A7E"), hexc("#FF7A7E")),
+                "unhealthy": ("CRASHED", hexc("#FF7A7E"), hexc("#FF7A7E"))}.get(
+            s["server"], ("…", hexc("#FFC94D"), hexc("#FFC94D")))
+
+    def layout(self, cr):
+        """Positions inside the pill (origin = pill top-left). Returns (pill_w, items)."""
+        items, x = [], 6
+        badge, bcol, badge_col = self.brand()
+        bw = 10 + self.text.width(cr, "MLX", 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
+        items.append(("brand", None, x, bw)); x += bw
+        items.append(("div", None, x + 2, 1)); x += 9
+        for c in self.chips.values():
+            w = c.width(self, cr)
+            items.append(("chip", c.id, x + 1, w)); x += w + 2
+        items.append(("div", None, x + 4, 1)); x += 9
+        items.append(("power", None, x, 30)); x += 30
+        items.append(("collapse", None, x + 1, 24)); x += 25
+        return x + 5, items
+
+    def measure(self):
+        import cairo
+        cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 4, 4))
+        if self.mode == "collapsed":
+            return TAB_W + M, TAB_H + 2 * M, None
+        pw, items = self.layout(cr)
+        return int(pw + 2 * M), int(40 + self.toast_h + 2 * M), (pw, items)
+
+    def draw(self, cr, now):
+        import cairo
+        cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        self.regions = []
+        cr.push_group()
+        if self.mode == "collapsed":
+            self.draw_tab(cr, M, M)
+        else:
+            self.draw_pill(cr, now)
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(self.win_alpha)
+
+    def draw_pill(self, cr, now):
+        import cairo
+        pw, items = self.layout(cr)
+        ph = 40 + self.toast_h
+        x0, y0 = M, M
+        cr.push_group()
+        # glow / shadow
+        n = 12
+        for i in range(n):
+            g = 1 + i * self.pill_spread / n
+            a = self.pill_a * 0.17 * (1 - i / n) ** 1.6
+            cr.set_source_rgba(self.pill_col[0], self.pill_col[1], self.pill_col[2], a)
+            rounded(cr, x0 - g, y0 - g + self.pill_offy, pw + 2 * g, ph + 2 * g, 20 + g)
+            cr.fill()
+        # body
+        grad = cairo.LinearGradient(0, y0, 0, y0 + ph)
+        grad.add_color_stop_rgba(0, *hexc("#F2232429")); grad.add_color_stop_rgba(1, *hexc("#F2121316"))
+        rounded(cr, x0, y0, pw, ph, 20); cr.set_source(grad); cr.fill()
+        bg = cairo.LinearGradient(0, y0, 0, y0 + ph)
+        bg.add_color_stop_rgba(0, *self.border_col); bg.add_color_stop_rgba(1, *hexc("#10FFFFFF"))
+        rounded(cr, x0 + 0.5, y0 + 0.5, pw - 1, ph - 1, 19.5); cr.set_source(bg); cr.set_line_width(1); cr.stroke()
+        cy = y0 + 20
+        for kind, cid, ix, iw in items:
+            x = x0 + ix
+            if kind == "brand":
+                badge, bcol, badge_col = self.brand()
+                self.text.draw(cr, "MLX", x + 10, cy, 10.5, "bold", bcol)
+                if badge:
+                    self.text.draw(cr, badge, x + 15 + self.text.width(cr, "MLX", 10.5, "bold"), cy, 10, "semibold", badge_col)
+                self.regions.append(("brand", None, x, y0, iw, 40))
+            elif kind == "div":
+                cr.set_source_rgba(1, 1, 1, 0.12); cr.rectangle(x, y0 + 8, 1, 24); cr.fill()
+            elif kind == "chip":
+                self.draw_chip(cr, self.chips[cid], x, y0 + 5, iw, now)
+                self.regions.append(("chip", cid, x, y0 + 5, iw, 30))
+            elif kind == "power":
+                self.draw_power(cr, x, y0 + 5)
+                self.regions.append(("power", None, x, y0 + 5, 30, 30))
+            elif kind == "collapse":
+                self.draw_chevron(cr, x, y0 + 5, 24, 30, right=True)
+                self.regions.append(("collapse", None, x, y0 + 5, 24, 30))
+        if self.toast_h > 1:
+            cr.save(); cr.rectangle(x0, y0 + 38, pw, self.toast_h + 2); cr.clip()
+            col = self.toast_col
+            alpha = min(1, self.toast_h / 22)
+            t = self.text.fit(cr, self.toast_text, 11.5, "normal", pw - 24)
+            tw = self.text.width(cr, t, 11.5, "normal")
+            self.text.draw(cr, t, x0 + (pw - tw) / 2, y0 + 38 + self.toast_h / 2, 11.5, "normal", (col[0], col[1], col[2], col[3] * alpha))
+            cr.restore()
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(self.pill_alpha)
+
+    def draw_chip(self, cr, c, x, y, w, now):
+        import cairo
+        h = 30
+        if c.shake_t is not None:
+            age = now - c.shake_t
+            if age < 0.33:
+                x += keyframes([(0, 0), (.055, -6), (.11, 6), (.165, -4), (.22, 4), (.275, -2), (.33, 0)], age)
+            else:
+                c.shake_t = None
+        cr.save()
+        cr.push_group()
+        if c.hover > 0.002:
+            rounded(cr, x, y, w, h, 15); cr.set_source_rgba(1, 1, 1, c.hover); cr.fill()
+        if c.sweep_alpha > 0.01:   # [ACTIVITY] light sweeping across while the prompt is read
+            cr.save(); rounded(cr, x, y, w, h, 15); cr.clip()
+            pos = x - w + (c.sweep_t % 1.0) * 2 * w
+            lg = cairo.LinearGradient(pos, 0, pos + w, 0)
+            lg.add_color_stop_rgba(0.3, MINT[0], MINT[1], MINT[2], 0)
+            lg.add_color_stop_rgba(0.5, MINT[0], MINT[1], MINT[2], 0.22 * c.sweep_alpha)
+            lg.add_color_stop_rgba(0.7, MINT[0], MINT[1], MINT[2], 0)
+            cr.set_source(lg); cr.paint(); cr.restore()
+        lx, ly = x + 9 + 7, y + h / 2
+        # glow halo (with a burst on lock-in)
+        burst = keyframes([(0, 0), (.15, 1), (.7, 0)], now - c.lock_t) if c.lock_t and now - c.lock_t < 0.7 else 0
+        gr = 7 + 9 * (1 + 0.9 * burst)
+        if c.glow_amt > 0.01:
+            rg = cairo.RadialGradient(lx, ly, 2, lx, ly, gr)
+            ga = min(1, c.glow_amt * (1 + burst)) * 0.75
+            rg.add_color_stop_rgba(0, c.glow[0], c.glow[1], c.glow[2], ga)
+            rg.add_color_stop_rgba(1, c.glow[0], c.glow[1], c.glow[2], 0)
+            cr.set_source(rg); cr.arc(lx, ly, gr, 0, 2 * math.pi); cr.fill()
+        # glass bulb
+        rg = cairo.RadialGradient(lx - 1.7, ly - 2.5, 0, lx - 0.7, ly - 1.1, 8.7)
+        a = c.led_alpha
+        rg.add_color_stop_rgba(0, c.hi[0], c.hi[1], c.hi[2], a)
+        rg.add_color_stop_rgba(0.5, c.mid[0], c.mid[1], c.mid[2], a)
+        rg.add_color_stop_rgba(1, c.lo[0], c.lo[1], c.lo[2], a)
+        cr.set_source(rg); cr.arc(lx, ly, 7, 0, 2 * math.pi); cr.fill_preserve()
+        cr.set_source_rgba(0, 0, 0, 0.4 * a); cr.set_line_width(0.8); cr.stroke()
+        cr.save(); cr.translate(lx - 0.8, ly - 3.6); cr.scale(2.5, 1.5)
+        cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore()
+        cr.set_source_rgba(1, 1, 1, 0.65 * a); cr.fill()
+        # name, lock, activity label
+        tx = x + 9 + 14 + 8
+        weight = "semibold" if c.state == "live" else "normal"
+        if c.state == "loading":
+            col = (0.75, 0.88, 1, 1)
+        else:
+            col = (1, 1, 1, c.bright)
+        self.text.draw(cr, c.label(), tx, ly, 12.5, weight, col)
+        tx += self.text.width(cr, c.label(), 12.5, weight)
+        if not c.model.get("fits", True):
+            tx += 6
+            cr.set_source_rgba(1, 1, 1, 0.45); cr.set_line_width(1.2)
+            cr.new_path(); cr.arc(tx + 4.5, ly - 1.2, 2.4, math.pi, 0); cr.stroke()
+            cr.new_path(); rounded(cr, tx + 1, ly - 1.2, 7, 5.6, 1.2); cr.fill()
+            tx += 9
+        if c.act_text:
+            acol = MINT if c.act == "reading" else hexc("#9DFFB8")
+            self.text.draw(cr, c.act_text, tx + 7, ly + 0.5, 10.5, "bold", acol)
+        # progress bar (blue: loading, mint: reading)
+        if c.bar_alpha > 0.01:
+            bx, bw = x + 22, (w - 22 - 12) * max(0.0, min(1.0, c.bar))
+            col = c.bar_col
+            cr.set_source_rgba(col[0], col[1], col[2], 0.25 * c.bar_alpha)
+            rounded(cr, bx - 1, y + h - 1, bw + 2, 4, 2); cr.fill()
+            cr.set_source_rgba(col[0], col[1], col[2], c.bar_alpha)
+            rounded(cr, bx, y + h, bw, 2, 1); cr.fill()
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(c.appear)
+        cr.restore()
+
+    def draw_power(self, cr, x, y):
+        hov = self.hover_region and self.hover_region[0] == "power"
+        if hov:
+            cr.set_source_rgba(1, 1, 1, 0.12); cr.arc(x + 15, y + 15, 15, 0, 2 * math.pi); cr.fill()
+        cr.set_source_rgba(1, 1, 1, 0.72); cr.set_line_width(1.6)
+        cr.arc(x + 15, y + 15.8, 5.6, -math.pi / 2 + 0.75, 1.5 * math.pi - 0.75); cr.stroke()
+        cr.move_to(x + 15, y + 8.6); cr.line_to(x + 15, y + 14.6); cr.stroke()
+
+    def draw_chevron(self, cr, x, y, w, h, right=True, alpha=0.55):
+        hov = self.hover_region and self.hover_region[0] in ("collapse", "tab")
+        if hov and right:
+            rounded(cr, x, y, w, h, 12); cr.set_source_rgba(1, 1, 1, 0.12); cr.fill()
+        cx, cy, d = x + w / 2 + (0 if right else (-3 if hov else 0)), y + h / 2, 3.2
+        cr.set_source_rgba(1, 1, 1, 1.0 if hov else (alpha if right else 0.8)); cr.set_line_width(1.6)
+        cr.set_line_cap(1); cr.set_line_join(1)
+        if right:
+            cr.move_to(cx - d / 2, cy - d); cr.line_to(cx + d / 2, cy); cr.line_to(cx - d / 2, cy + d)
+        else:
+            cr.move_to(cx + d / 2, cy - d); cr.line_to(cx - d / 2, cy); cr.line_to(cx + d / 2, cy + d)
+        cr.stroke()
+
+    def draw_tab(self, cr, x, y):
+        import cairo
+        for i in range(8):
+            g = 1 + i * 1.8
+            cr.set_source_rgba(0, 0, 0, 0.12 * (1 - i / 8) ** 1.6)
+            rounded(cr, x - g, y - g + 2, TAB_W + 2 * g + 20, TAB_H + 2 * g, 14 + g, right=False); cr.fill()
+        grad = cairo.LinearGradient(0, y, 0, y + TAB_H)
+        grad.add_color_stop_rgba(0, *hexc("#F2232429")); grad.add_color_stop_rgba(1, *hexc("#F2121316"))
+        rounded(cr, x, y, TAB_W, TAB_H, 14, right=False); cr.set_source(grad); cr.fill()
+        rounded(cr, x + 0.5, y + 0.5, TAB_W, TAB_H - 1, 13.5, right=False)
+        cr.set_source_rgba(1, 1, 1, 0.18); cr.set_line_width(1); cr.stroke()
+        self.draw_chevron(cr, x, y, TAB_W, TAB_H, right=False)
+        self.regions.append(("tab", None, x, y, TAB_W, TAB_H))
+
+    def hit(self, x, y):
+        for r in reversed(self.regions):
+            if r[2] <= x <= r[2] + r[4] and r[3] <= y <= r[3] + r[5]:
+                return r
+        return None
+
+
+# ---------- is Hermes running? ----------
+def hermes_running(include_gateway=False, root="/proc"):
+    """True while a Hermes CLI / app process runs. The always-on `gateway run` and its children
+    count only when include_gateway is set."""
+    procs = {}
+    for pid in os.listdir(root):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"{root}/{pid}/cmdline", "rb") as f:
+                argv = [a.decode(errors="ignore") for a in f.read().split(b"\0") if a]
+            with open(f"{root}/{pid}/stat") as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except Exception:
+            continue
+        if argv:
+            procs[int(pid)] = (ppid, argv)
+    skip = {os.getpid()}
+    if not include_gateway:
+        skip |= {p for p, (pp, a) in procs.items() if re.search(r"gateway\s+run", " ".join(a))}
+        grew = True
+        while grew:
+            grew = False
+            for p, (pp, a) in procs.items():
+                if p not in skip and pp in skip:
+                    skip.add(p); grew = True
+    for p, (pp, argv) in procs.items():
+        if p in skip:
+            continue
+        cmd, b0 = " ".join(argv), os.path.basename(argv[0]).lower()
+        if "hmms.py" in cmd:
+            continue
+        if b0.startswith("hermes"):
+            return True
+        if b0.startswith("python") and ("hermes_cli" in cmd or any(os.path.basename(a).lower() == "hermes" for a in argv[1:3])):
+            return True
+    return False
+
+
+# ---------- GTK shell: window, input, menus, networking ----------
+CSS = b"""
+menu.ms, .ms menu { background-color: rgba(30,31,36,0.97); border: 1px solid rgba(255,255,255,0.12);
+                    border-radius: 12px; padding: 6px; }
+menu.ms menuitem { padding: 6px 14px; border-radius: 8px; color: rgba(255,255,255,0.9); min-height: 0; }
+menu.ms menuitem:hover { background-color: rgba(255,255,255,0.10); }
+menu.ms menuitem.header:hover { background-color: transparent; }
+menu.ms menuitem:disabled label { color: rgba(255,255,255,0.45); }
+menu.ms separator { background-color: rgba(255,255,255,0.10); margin: 4px 6px; min-height: 1px; }
+menu.ms check { margin-right: 8px; }
+"""
+
+class Shell:
+    def __init__(self):
+        os.environ.setdefault("GDK_BACKEND", "x11")    # XWayland: lets the pill stay on top and place itself
+        import gi
+        gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+        from gi.repository import Gtk, Gdk, GLib
+        self.Gtk, self.Gdk, self.GLib = Gtk, Gdk, GLib
+        self.w = Widget()
+        global BASE
+        BASE = (os.environ.get("HMMS_URL") or self.w.cfg.get("server") or DEFAULT_BASE).rstrip("/")
+        self.follow = bool(self.w.cfg.get("follow_hermes"))
+        self.visible = not self.follow
+        self.fade = None
+        prov = Gtk.CssProvider(); prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        win = self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_title("HMMS"); win.set_decorated(False); win.set_app_paintable(True)
+        win.set_keep_above(True); win.set_skip_taskbar_hint(True); win.set_skip_pager_hint(True)
+        # DOCK keeps it above everything and lets it slide past the screen edge; HMMS_HINT=utility if your desktop misbehaves
+        hint = Gdk.WindowTypeHint.UTILITY if os.environ.get("HMMS_HINT") == "utility" else Gdk.WindowTypeHint.DOCK
+        win.set_type_hint(hint); win.set_resizable(False); win.stick()
+        screen = win.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None and screen.is_composited():
+            win.set_visual(visual)
+        area = self.area = Gtk.DrawingArea()
+        area.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK |
+                        Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        area.connect("draw", self.on_draw)
+        area.connect("motion-notify-event", self.on_motion)
+        area.connect("leave-notify-event", self.on_leave)
+        area.connect("button-press-event", self.on_press)
+        win.connect("configure-event", self.on_configure)
+        win.connect("destroy", self.quit)
+        win.add(area)
+
+        self.pos = None
+        self.slide = None
+        self.dragging = False
+        self.last_t = time.time()
+        W, H, _ = self.w.measure()
+        win.set_default_size(W, H); win.resize(W, H)
+        self.place(initial=True)
+        self.running = True
+        if self.visible:
+            win.show_all()
+        else:
+            self.w.win_alpha = 0.0
+            threading.Thread(target=self.hermes_loop, daemon=True).start()
+        threading.Thread(target=self.poll_loop, daemon=True).start()
+        GLib.timeout_add(16, self.tick)
+
+    # ----- geometry -----
+    def workarea(self):
+        d = self.Gdk.Display.get_default()
+        mon = d.get_primary_monitor() or d.get_monitor(0)
+        r = mon.get_workarea()
+        return r.x, r.y, r.width, r.height
+
+    def dock_x(self):
+        x, y, w, h = self.workarea()
+        return x + w - (TAB_W + M)
+
+    def home(self, W):
+        x, y, w, h = self.workarea()
+        hx = self.w.cfg["x"] if self.w.cfg.get("x") is not None else x + (w - W) / 2
+        hy = self.w.cfg["y"] if self.w.cfg.get("y") is not None else y - M + 4
+        return hx, hy
+
+    def place(self, initial=False):
+        W, H, _ = self.w.measure()
+        if self.w.mode == "collapsed":
+            _, hy = self.home(W)
+            self.move(self.dock_x(), hy)
+        else:
+            self.move(*self.home(W))
+
+    def move(self, x, y):
+        p = (int(round(x)), int(round(y)))
+        if p != self.pos:
+            self.pos = p
+            self.win.move(*p)
+
+    # ----- frame loop -----
+    def tick(self):
+        now = time.time()
+        dt = min(0.05, now - self.last_t); self.last_t = now
+        self.w.step(dt, now)
+        W, H, _ = self.w.measure()
+        cur = self.win.get_size()
+        if (cur[0], cur[1]) != (W, H):
+            self.win.resize(W, H)
+        if self.fade:
+            f = self.fade
+            t = min(1.0, (now - f["t0"]) / f["dur"])
+            self.w.win_alpha = lerp(f["a0"], f["a1"], ease_io(t))
+            if t >= 1.0:
+                self.fade = None
+                if f.get("after"):
+                    f["after"]()
+        if self.slide:
+            s = self.slide
+            t = min(1.0, (now - s["t0"]) / s["dur"])
+            e = ease_io(t)
+            self.move(lerp(s["x0"], s["x1"], e), self.pos[1])
+            if "fade" in s:
+                self.w.pill_alpha = lerp(s["fade"][0], s["fade"][1], e)
+            if t >= 1.0:
+                self.slide = None
+                if s.get("after"):
+                    s["after"]()
+        elif self.w.mode == "pill" and self.w.cfg.get("x") is None and not self.dragging:
+            hx, hy = self.home(W)       # stay centred while the width changes
+            self.move(hx, self.pos[1] if self.pos else hy)
+        self.area.queue_draw()
+        return True
+
+    def on_draw(self, widget, cr):
+        self.w.draw(cr, time.time())
+        return False
+
+    # ----- follow Hermes -----
+    def hermes_loop(self):
+        gw = bool(self.w.cfg.get("hermes_gateway"))
+        while self.running:
+            try:
+                up = hermes_running(gw)
+            except Exception:
+                up = self.visible
+            if up != self.visible:
+                self.GLib.idle_add(self.reveal if up else self.vanish)
+            time.sleep(1.5)
+
+    def reveal(self):
+        if self.visible:
+            return False
+        self.visible = True
+        self.w.win_alpha = 0.0
+        self.win.show_all(); self.place()
+        self.fade = {"a0": 0.0, "a1": 1.0, "t0": time.time(), "dur": 0.35}
+        return False
+
+    def vanish(self):
+        if not self.visible:
+            return False
+        self.visible = False
+        def done():
+            if not self.visible:
+                self.win.hide()
+        self.fade = {"a0": self.w.win_alpha, "a1": 0.0, "t0": time.time(), "dur": 0.3, "after": done}
+        return False
+
+    # ----- collapse / expand -----
+    def start_slide(self, x1, dur, fade=None, after=None):
+        self.slide = {"x0": self.pos[0], "x1": x1, "t0": time.time(), "dur": dur, "after": after}
+        if fade:
+            self.slide["fade"] = fade
+
+    def collapse(self):
+        if self.slide:
+            return
+        self.w.cfg["collapsed"] = True; self.w.save()
+        x, y, w, h = self.workarea()
+        def then():
+            self.w.mode = "collapsed"; self.w.pill_alpha = 1.0
+            self.move(x + w + 10, self.pos[1])
+            self.start_slide(self.dock_x(), 0.26)
+        self.start_slide(x + w + 10, 0.32, fade=(1.0, 0.0), after=then)
+
+    def expand(self):
+        if self.slide:
+            return
+        self.w.cfg["collapsed"] = False; self.w.save()
+        x, y, w, h = self.workarea()
+        def then():
+            self.w.mode = "pill"; self.w.pill_alpha = 0.0
+            W, H, _ = self.w.measure()
+            self.win.resize(W, H)
+            self.move(x + w + 10, self.pos[1])
+            self.start_slide(self.home(W)[0], 0.38, fade=(0.0, 1.0))
+        self.start_slide(x + w + 10, 0.2, after=then)
+
+    # ----- input -----
+    def on_motion(self, widget, ev):
+        if self.dragging:
+            self.dragging = False
+        r = self.w.hit(ev.x, ev.y)
+        self.w.hover_region = r
+        self.w.set_hover(r[1] if r and r[0] == "chip" else None, time.time())
+        cursor = "pointer" if r and r[0] in ("chip", "power", "collapse", "tab") else "default"
+        gw = self.win.get_window()
+        if gw is not None:
+            gw.set_cursor(self.Gdk.Cursor.new_from_name(self.win.get_display(), cursor))
+        return False
+
+    def on_leave(self, widget, ev):
+        self.w.hover_region = None
+        self.w.set_hover(None, time.time())
+        return False
+
+    def on_press(self, widget, ev):
+        if ev.type != self.Gdk.EventType.BUTTON_PRESS:
+            return True
+        r = self.w.hit(ev.x, ev.y)
+        if ev.button == 3 and self.w.mode == "pill":
+            self.power_menu(ev)
+            return True
+        if ev.button != 1:
+            return False
+        kind = r[0] if r else None
+        if kind == "tab":
+            self.expand()
+        elif kind == "collapse":
+            self.collapse()
+        elif kind == "power":
+            self.power_menu(ev, r)
+        elif kind == "chip":
+            self.chip_click(r, ev)
+        elif self.w.mode == "pill" and not self.slide:
+            self.dragging = True
+            self.win.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
+        return True
+
+    def on_configure(self, win, ev):
+        if self.dragging and self.pos is not None and (ev.x, ev.y) != self.pos:
+            self.pos = (ev.x, ev.y)
+            self.w.cfg["x"], self.w.cfg["y"] = ev.x, ev.y
+            self.w.save()
+        return False
+
+    # ----- menus -----
+    def _menu(self):
+        m = self.Gtk.Menu()
+        m.get_style_context().add_class("ms")
+        return m
+
+    def _item(self, menu, markup, cb=None, sensitive=True, header=False):
+        it = self.Gtk.MenuItem()
+        lab = self.Gtk.Label(); lab.set_markup(markup); lab.set_xalign(0)
+        it.add(lab)
+        if header:
+            it.get_style_context().add_class("header")
+        it.set_sensitive(sensitive)
+        if cb:
+            it.connect("activate", lambda *_: cb())
+        menu.append(it)
+        return it
+
+    def _sep(self, menu):
+        menu.append(self.Gtk.SeparatorMenuItem())
+
+    def _popup(self, menu, ev, r=None):
+        menu.show_all()
+        menu.attach_to_widget(self.area, None)
+        if r is not None:
+            rect = self.Gdk.Rectangle()
+            rect.x, rect.y, rect.width, rect.height = int(r[2]), int(r[3]), int(r[4]), int(r[5])
+            menu.popup_at_rect(self.win.get_window(), rect, self.Gdk.Gravity.SOUTH_WEST, self.Gdk.Gravity.NORTH_WEST, ev)
+        else:
+            menu.popup_at_pointer(ev)
+
+    def chip_click(self, r, ev):
+        w, cid = self.w, r[1]
+        if cid.startswith("<"):
+            return self.power_menu(ev, r)
+        c = w.chips.get(cid)
+        if not c or w.last is None:
+            if c:
+                c.shake_t = time.time()
+            return
+        m, s = c.model, w.last
+        p = PALETTE[m["state"]]
+        state = p["label"]
+        if m["state"] == "loading" and m.get("progress") is not None:
+            state = f"LOADING  {int(float(m['progress']) * 100)}%"
+        menu = self._menu()
+        esc = html.escape
+        self._item(menu, f"<b>{esc(m.get('name', cid))}</b>\n<span size='small' weight='bold' foreground='{p['mid']}'>"
+                         f"{state}   ·   {m.get('size_gb', '?')} GB</span>", header=True)
+        self._sep(menu)
+        if s["server"] == "stopped":
+            self._item(menu, "MLX is stopped", sensitive=False)
+            self._item(menu, "<span foreground='#7CFFA4'>Start MLX</span>", lambda: self.action("start"))
+        elif s["server"] == "unhealthy":
+            self._item(menu, "<span foreground='#FF8A8E'>MLX crashed</span>", sensitive=False)
+            self._item(menu, "Restart MLX", lambda: self.action("restart"))
+        elif not m.get("fits", True):
+            self._item(menu, f"<span foreground='#FF8A8E'>Too big: {m.get('size_gb')} GB on a {s.get('mem_gb')} GB Mac</span>", sensitive=False)
+        elif m["state"] == "live":
+            self._item(menu, "<span foreground='#FF8A8E'>Offload</span>", lambda: self.action("offload", cid))
+        elif m["state"] == "loading":
+            self._item(menu, "<span foreground='#6FB8FF'>Revving up…</span>", sensitive=False)
+        elif s["server"] != "up":
+            self._item(menu, "<span foreground='#FFC94D'>MLX is starting…</span>", sensitive=False)
+        else:
+            cur = [x for x in s["models"] if x["state"] == "live" and x["id"] != cid]
+            sub = f"\n<span size='small' foreground='#888888'>Unloads {esc(cur[0].get('short') or cur[0]['name'])}</span>" if cur else ""
+            self._item(menu, f"<span foreground='#6FB8FF'>Load</span>{sub}", lambda: self.action("load", cid))
+        self._sep(menu)
+        def hide():
+            w.cfg["hidden"] = list(w.cfg["hidden"]) + [cid]; w.save(); w.order = None; w.on_status(w.last, time.time())
+        self._item(menu, "Hide from pill", hide)
+        self._popup(menu, ev, r)
+
+    def power_menu(self, ev, r=None):
+        w = self.w
+        s = w.last
+        server = s["server"] if s else "unreachable"
+        label = {"up": "Running", "unhealthy": "Crashed: restart it", "stopped": "Stopped", "down": "Starting",
+                 "starting": "Starting", "unreachable": "Mac unreachable"}.get(server, server)
+        menu = self._menu()
+        self._item(menu, f"<span size='small' weight='bold' foreground='#888888'>MLX SERVER  ·  {label.upper()}</span>", header=True)
+        online = s is not None
+        def confirm(text, color, kind):
+            it = self._item(menu, f"<span foreground='{color}'>{text}</span>", sensitive=online)
+            sub = self._menu()
+            self._item(sub, f"<span foreground='{color}'>Yes, {text.split()[0].lower()} MLX</span>", lambda: self.action(kind))
+            it.set_submenu(sub)
+        confirm("Restart MLX", "#E6E6E6", "restart")
+        if server == "stopped":
+            confirm("Start MLX", "#7CFFA4", "start")
+        else:
+            confirm("Stop MLX", "#FF8A8E", "stop")
+        self._sep(menu)
+        self._item(menu, "<span size='small' weight='bold' foreground='#888888'>SHOW IN PILL</span>", header=True)
+        ids = [m["id"] for m in s["models"]] if s else []
+        ids += [i for i in w.cfg["hidden"] if i not in ids]
+        names = {m["id"]: m.get("short") or m["name"] for m in (s["models"] if s else [])}
+        for i in ids:
+            ci = self.Gtk.CheckMenuItem(label=names.get(i, i.split("/")[-1]))
+            ci.set_active(i not in w.cfg["hidden"])
+            def toggle(item, i=i):
+                hidden = [x for x in w.cfg["hidden"] if x != i]
+                if not item.get_active():
+                    hidden.append(i)
+                w.cfg["hidden"] = hidden; w.save(); w.order = None; w.on_status(w.last, time.time())
+            ci.connect("toggled", toggle)
+            menu.append(ci)
+        self._sep(menu)
+        def reset():
+            w.cfg["x"] = w.cfg["y"] = None; w.save(); self.place()
+        self._item(menu, "Reset position", reset)
+        self._item(menu, "Close widget", self.quit)
+        self._popup(menu, ev, r)
+
+    # ----- networking (threads; results come back on the GTK thread) -----
+    def poll_loop(self):
+        while self.running:
+            if not self.visible:          # Hermes is off: don't poll the Mac
+                time.sleep(POLL)
+                continue
+            try:
+                with urllib.request.urlopen(BASE + "/status", timeout=3) as resp:
+                    data = json.loads(resp.read())
+            except Exception:
+                data = None
+            self.GLib.idle_add(self._status, data)
+            time.sleep(POLL)
+
+    def _status(self, data):
+        self.w.on_status(data, time.time())
+        return False
+
+    def action(self, kind, model=None):
+        verb = {"load": "Loading", "offload": "Offloading", "restart": "Restarting MLX", "stop": "Stopping MLX", "start": "Starting MLX"}[kind]
+        self.w.toast(f"{verb} {model.split('/')[-1]}…" if model else f"{verb}…", "warn")
+        def run():
+            url = f"{BASE}/action/{kind}" + (f"?model={urllib.parse.quote(model)}" if model else "")
+            req = urllib.request.Request(url, data=b"", method="POST", headers={"X-ModelState": "1"})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    body = json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                try:
+                    body = json.loads(e.read())
+                except Exception:
+                    body = {"ok": False, "message": f"Error {e.code}"}
+            except Exception:
+                body = {"ok": False, "message": "Couldn't reach the Mac"}
+            msg = body.get("message", "")
+            self.GLib.idle_add(lambda: (self.w.toast(msg + ("…" if body.get("ok") else ""), "warn" if body.get("ok") else "err"), False)[1])
+        threading.Thread(target=run, daemon=True).start()
+
+    def quit(self, *a):
+        self.running = False
+        self.Gtk.main_quit()
+
+    def run(self):
+        self.Gtk.main()
+
+
+# ---------- offscreen render test (no GTK needed) ----------
+def render_test(path):
+    import cairo
+    w = Widget()
+    w.cfg = {"hidden": [], "x": None, "y": None, "collapsed": False}
+    w.mode = "pill"
+    base = [{"id": "mlx-community/Qwen2.5-7B-Instruct-4bit", "name": "Qwen2.5-7B-Instruct-4bit", "short": "Qwen2.5",
+             "state": "live", "progress": 1.0, "size_gb": 4.0, "fits": True},
+            {"id": "mlx-community/Qwen3.6-35B-A3B-4bit-DWQ", "name": "Qwen3.6-35B-A3B-4bit-DWQ", "short": "Qwen3.6",
+             "state": "dead", "progress": None, "size_gb": 19.2, "fits": False}]
+    def status(models, server="up", activity=None, current="mlx-community/Qwen2.5-7B-Instruct-4bit"):
+        return {"server": server, "models": models, "current": current, "mem_gb": 16,
+                "activity": activity or {"phase": "idle"}, "action": {"ts": 0}}
+    def frame(label, s, t_extra=0.0, hover=None, prep=None, mode="pill", steps=90):
+        w.mode = mode
+        w.lock_t = None
+        for c in w.chips.values():
+            c.lock_t = None
+        t = 1000.0
+        w.on_status(s, t)
+        if prep:
+            prep(t)
+        w.set_hover(hover, t)
+        for i in range(steps):
+            t += 1 / 60
+            w.step(1 / 60, t)
+        for i in range(max(0, int(t_extra * 60))):
+            t += 1 / 60
+            w.step(1 / 60, t)
+        W, H, _ = w.measure()
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+        w.draw(cairo.Context(surf), t)
+        return label, surf
+    import copy
+    frames = []
+    frames.append(frame("live + offloaded (too big)", status(base)))
+    ld = copy.deepcopy(base); ld[0]["state"] = "loading"; ld[0]["progress"] = 0.55
+    frames.append(frame("revving up: loading 55% (blue)", status(ld)))
+    def locked(t):
+        w.chips[base[0]["id"]].state = "loading"
+        w.on_status(status(base), t)
+    w.order = None
+    frames.append(frame("locked and loaded: green flash", status(ld), prep=locked, steps=20))
+    frames.append(frame("[ACTIVITY] reading the prompt 64%", status(base, activity={"phase": "reading", "progress": 0.64}), t_extra=0.4))
+    frames.append(frame("[ACTIVITY] writing the reply", status(base, activity={"phase": "writing", "tps": 23.1})))
+    frames.append(frame("hovering Qwen3.6: full name below", status(base), hover=base[1]["id"]))
+    st = copy.deepcopy(base); st[0]["state"] = "dead"
+    frames.append(frame("MLX stopped", status(st, server="stopped")))
+    w.order = None
+    w.fails = 3
+    frames.append(frame("Mac unreachable", None))
+    frames.append(frame("hidden: arrow tab at the right edge", status(base), mode="collapsed"))
+    width = max(f[1].get_width() for f in frames) + 40
+    height = sum(f[1].get_height() + 26 for f in frames) + 20
+    out = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    cr = cairo.Context(out)
+    bg = cairo.LinearGradient(0, 0, width, height)
+    bg.add_color_stop_rgb(0, 0.36, 0.42, 0.55); bg.add_color_stop_rgb(1, 0.62, 0.55, 0.62)
+    cr.set_source(bg); cr.paint()
+    y = 10
+    for label, s in frames:
+        cr.set_source_rgba(1, 1, 1, 0.85); cr.select_font_face("Sans"); cr.set_font_size(11)
+        cr.move_to(20, y + 14); cr.show_text(label)
+        cr.set_source_surface(s, 20, y + 20); cr.paint()
+        y += s.get_height() + 26
+    out.write_to_png(path)
+    print("wrote", path)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--render-test":
+        render_test(sys.argv[2])
+    else:
+        Shell().run()
