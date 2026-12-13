@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.10.3"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -1035,12 +1035,15 @@ function Mem-Color($b) {
 }
 function Mem-Word($b) { return [string]$MEM_WORD[(Mem-Kind $b)] }
 function New-MemWord($word, $fg) {
-    # the word inside a piece of the bar: always shown, cut short with "..." when the piece is narrow
-    # (the piece has a fixed size and clips, so text never resizes anything)
+    # the word inside a piece of the bar: always the whole word. A Viewbox shrinks it to fit a narrow piece
+    # (never grows it), and the piece has a fixed size and clips, so text never resizes anything.
     $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $word; $t.FontFamily = $FONT; $t.FontSize = 8.5; $t.FontWeight = "Bold"
-    $t.Foreground = B $fg; $t.HorizontalAlignment = "Center"; $t.VerticalAlignment = "Center"; $t.IsHitTestVisible = $false
-    $t.TextWrapping = "NoWrap"; $t.TextTrimming = "CharacterEllipsis"; $t.Margin = "2,0,3,0"
-    return $t
+    $t.Foreground = B $fg; $t.IsHitTestVisible = $false; $t.TextWrapping = "NoWrap"
+    $v = New-Object System.Windows.Controls.Viewbox
+    $v.Stretch = "Uniform"; $v.StretchDirection = "DownOnly"; $v.Margin = "3,1,4,1"
+    $v.HorizontalAlignment = "Center"; $v.VerticalAlignment = "Center"; $v.IsHitTestVisible = $false
+    $v.Child = $t
+    return $v
 }
 function Mem-Label($p) {
     $n = [string]$p.name
@@ -1692,8 +1695,14 @@ $script:latest = $null; $script:updTask = $null
 $script:nextUpd = [DateTime]::Now.AddSeconds(5); $script:updChecked = [DateTime]::MinValue
 $httpU = New-Object System.Net.Http.HttpClient
 $httpU.Timeout = [TimeSpan]::FromSeconds(15)
+function Server-Behind {
+    # the helper on the model machine is older than GitHub (helpers before 1.11.0 don't report a version and can't self-update)
+    if (-not $script:latest -or -not $script:last -or -not $script:last.helper_version) { return $false }
+    try { return ([version]$script:latest -gt [version]([string]$script:last.helper_version)) } catch { return $false }
+}
 function Update-Newer {
     if (-not $script:latest) { return $false }
+    if (Server-Behind) { return $true }
     try { return ([version]$script:latest -gt [version]$VERSION) } catch { return $false }
 }
 function Update-Tick {
@@ -1715,6 +1724,25 @@ function Update-Tick {
 }
 function Do-Update {
     Show-Toast "Updating to v$($script:latest)..." "warn"
+    # one click updates both: first the helper on the model machine, then this widget
+    if (Server-Behind) {
+        try {
+            $r = Invoke-WebRequest -UseBasicParsing -Method Post -TimeoutSec 60 -Headers @{ "X-ModelState" = "1" } "$Base/action/update"
+            $j = $r.Content | ConvertFrom-Json
+            if (-not $j.ok) { throw $j.message }
+        } catch {
+            $msg = $_.Exception.Message
+            try { $msg = ($_.ErrorDetails.Message | ConvertFrom-Json).message } catch {}
+            Show-Toast "Server update failed: $msg" "err"
+            return
+        }
+    }
+    $widgetBehind = $false; try { $widgetBehind = ([version]$script:latest -gt [version]$VERSION) } catch {}
+    if (-not $widgetBehind) {
+        Show-Toast "Server updated to v$($script:latest)" "ok"; $UpdDot.Visibility = "Collapsed"
+        $script:nextPoll = [DateTime]::Now.AddSeconds(3)
+        return
+    }
     $tmp = Join-Path $env:TEMP "HMMS-update.ps1"
     try {
         Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "$REPO_RAW/clients/windows/HMMS.ps1?t=$([DateTime]::UtcNow.Ticks)" -OutFile $tmp

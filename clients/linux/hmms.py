@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.10.3"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -898,23 +898,29 @@ class Widget:
                         cr.move_to(sx, by + bh); cr.line_to(sx + bh, by); sx += 6
                     cr.stroke(); cr.restore()
                 word = self.mem_word(b)       # one word inside the piece, cut short with "…" when narrow
-                if word and w - 1 >= 10:
-                    word = self.text.fit(cr, word, 8.5, "bold", w - 6)
-                    tw = self.text.width(cr, word, 8.5, "bold")
+                if word and w - 1 >= 8:             # the whole word, shrunk to fit a narrow piece
+                    px = 8.5
+                    tw = self.text.width(cr, word, px, "bold")
+                    if tw > w - 7:
+                        px = max(4.0, px * (w - 7) / tw)
+                        tw = self.text.width(cr, word, px, "bold")
                     lum = 0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2]
                     tc = (0.08, 0.08, 0.1, 0.85 * lit * fade) if lum > 0.62 else (1, 1, 1, 0.95 * lit * fade)
                     if self.mem_kind(b) == "system":      # SYSTEM: dark grey on the grey piece
                         tc = (0.18, 0.2, 0.23, lit * fade)
-                    self.text.draw(cr, word, x + (w - 1) / 2 - tw / 2, cy, 8.5, "bold", tc)
+                    self.text.draw(cr, word, x + (w - 1) / 2 - tw / 2, cy, px, "bold", tc)
                 self.regions.append(("memseg", (p["id"], b["key"]), x, cy - MEM_ROW / 2, w, MEM_ROW))
                 x += w
             free_w = bx + bw - x
             if free_w > 2:
                 self.regions.append(("memseg", (p["id"], "<free>"), x, cy - MEM_ROW / 2, free_w, MEM_ROW))
-                if free_w >= 10:
-                    fw_ = self.text.fit(cr, MEM_WORD["free"], 8.5, "bold", free_w - 6)
-                    tw = self.text.width(cr, fw_, 8.5, "bold")
-                    self.text.draw(cr, fw_, x + free_w / 2 - tw / 2, cy, 8.5, "bold", (1, 1, 1, 0.35 * fade))
+                if free_w >= 8:
+                    px = 8.5
+                    tw = self.text.width(cr, MEM_WORD["free"], px, "bold")
+                    if tw > free_w - 7:
+                        px = max(4.0, px * (free_w - 7) / tw)
+                        tw = self.text.width(cr, MEM_WORD["free"], px, "bold")
+                    self.text.draw(cr, MEM_WORD["free"], x + free_w / 2 - tw / 2, cy, px, "bold", (1, 1, 1, 0.35 * fade))
             cr.restore()
             rounded(cr, bx + 0.5, by + 0.5, bw - 1, bh - 1, bh / 2 - 0.5); cr.set_source_rgba(1, 1, 1, 0.08 * fade)
             cr.set_line_width(1); cr.stroke()
@@ -1064,8 +1070,13 @@ class Widget:
         if self.update_available():     # small green dot: an update is waiting in the power menu
             cr.set_source_rgba(0.49, 1.0, 0.64, 1.0); cr.arc(x + 23, y + 7.5, 3.5, 0, 2 * math.pi); cr.fill()
 
+    def server_behind(self):
+        """The helper on the model machine is older than GitHub (helpers before 1.11.0 can't self-update)."""
+        hv = (self.last or {}).get("helper_version")
+        return bool(self.latest and hv) and vtuple(self.latest) > vtuple(hv)
+
     def update_available(self):
-        return bool(self.latest) and vtuple(self.latest) > vtuple(VERSION)
+        return bool(self.latest) and (vtuple(self.latest) > vtuple(VERSION) or self.server_behind())
 
     def draw_chevron(self, cr, x, y, w, h, right=True, alpha=0.55):
         hov = self.hover_region and self.hover_region[0] in ("collapse", "tab")
@@ -1736,6 +1747,20 @@ class Shell:
     def do_update(self):
         self.w.toast(f"Updating to v{self.w.latest}…", "warn")
         def work():
+            if self.w.server_behind():              # one click updates both: the helper first, then this widget
+                try:
+                    req = urllib.request.Request(f"{BASE}/action/update", data=b"", method="POST", headers={"X-ModelState": "1"})
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        j = json.loads(resp.read().decode() or "{}")
+                    if not j.get("ok"):
+                        raise RuntimeError(j.get("message") or "no answer")
+                except Exception as e:
+                    msg = f"Server update failed: {e}"
+                    self.GLib.idle_add(lambda: (self.w.toast(msg, "err"), False)[1])
+                    return
+                if vtuple(self.w.latest) <= vtuple(VERSION):
+                    self.GLib.idle_add(lambda: (self.w.toast(f"Server updated to v{self.w.latest}", "ok"), False)[1])
+                    return
             path = os.path.abspath(__file__)
             tmp = path + ".new"
             try:
