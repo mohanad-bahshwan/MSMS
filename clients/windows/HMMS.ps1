@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.9"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.10"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -305,7 +305,7 @@ $script:order = ""
 
 function New-Chip($m) {
     $root = New-Object System.Windows.Controls.Border
-    $root.CornerRadius = 16; $root.Padding = "9,5,12,5"; $root.Margin = "1,2,1,2"; $root.Cursor = "Hand"
+    $root.CornerRadius = 16; $root.Padding = "9,1,12,1"; $root.Margin = "1,2,1,2"; $root.Cursor = "Hand"
     $root.BorderThickness = 1; $root.BorderBrush = B "#00FFC23A"
     $root.Tag = $m.id
     Set-Hover $root "#00FFFFFF" "#14FFFFFF"
@@ -313,7 +313,7 @@ function New-Chip($m) {
     $root.Add_MouseLeave({ param($s, $e) Hide-HoverInfo $s.Tag.data })
     $root.RenderTransform = New-Object System.Windows.Media.TranslateTransform
 
-    $sp = New-Object System.Windows.Controls.StackPanel; $sp.Orientation = "Horizontal"
+    $sp = New-Object System.Windows.Controls.StackPanel; $sp.Orientation = "Horizontal"; $sp.Height = 26   # fixed: the pill never changes height
 
     # LED: soft halo + glass bulb with specular highlight
     $g = New-Object System.Windows.Controls.Grid; $g.Width = 14; $g.Height = 14; $g.VerticalAlignment = "Center"
@@ -366,18 +366,20 @@ function New-Chip($m) {
     $ghost.Text = $name.Text; $ghost.FontFamily = $FONT; $ghost.FontSize = 12.5; $ghost.FontWeight = "SemiBold"; $ghost.Margin = $name.Margin
     $ghost.Visibility = "Hidden"; $ghost.IsHitTestVisible = $false
     $nameBox.Children.Add($ghost) | Out-Null; $nameBox.Children.Add($name) | Out-Null
-    $sp.Children.Add($g) | Out-Null; $sp.Children.Add($nameBox) | Out-Null; $sp.Children.Add($lock) | Out-Null
+    # name on top, status ("Reading 64%", "31 t/s") right below it when there is one; the name is centred when there isn't
+    $nameCol = New-Object System.Windows.Controls.StackPanel; $nameCol.Orientation = "Vertical"; $nameCol.VerticalAlignment = "Center"
+    $nameCol.Children.Add($nameBox) | Out-Null
+    $sp.Children.Add($g) | Out-Null; $sp.Children.Add($nameCol) | Out-Null; $sp.Children.Add($lock) | Out-Null
 
-    # [ACTIVITY] tiny label UNDER the name ("Reading 76%", "41 t/s") + a light sweep across the chip.
-    # It sits on a zero-size Canvas, which takes no room: the pill and the widget never grow because of it.
+    # [ACTIVITY] status line right below the name ("Reading 76%", "41 t/s") + a light sweep across the chip.
+    # Never wider than the name (cut with "..." if longer) and inside the pill's fixed height: nothing grows.
     $act = New-Object System.Windows.Controls.TextBlock
-    $act.FontFamily = $FONT; $act.FontSize = 7.5; $act.FontWeight = "SemiBold"; $act.IsHitTestVisible = $false
-    $act.Foreground = B "#FF7FC4FF"; $act.Visibility = "Collapsed"; $act.TextWrapping = "NoWrap"
-    $actLayer = New-Object System.Windows.Controls.Canvas; $actLayer.Width = 0; $actLayer.Height = 0
-    $actLayer.VerticalAlignment = "Center"; $actLayer.IsHitTestVisible = $false; $actLayer.ClipToBounds = $false
-    [System.Windows.Controls.Canvas]::SetLeft($act, 8); [System.Windows.Controls.Canvas]::SetTop($act, 5.5)
-    $actLayer.Children.Add($act) | Out-Null
-    $sp.Children.Insert(1, $actLayer)
+    $act.FontFamily = $FONT; $act.FontSize = 9; $act.FontWeight = "SemiBold"; $act.IsHitTestVisible = $false
+    $act.Foreground = B "#FF7FC4FF"; $act.Visibility = "Collapsed"; $act.TextWrapping = "NoWrap"; $act.TextTrimming = "CharacterEllipsis"
+    $act.Margin = "8,-3,0,0"; $act.HorizontalAlignment = "Left"
+    $bnd = New-Object System.Windows.Data.Binding "ActualWidth"; $bnd.Source = $ghost
+    [void]$act.SetBinding([System.Windows.FrameworkElement]::MaxWidthProperty, $bnd)
+    $nameCol.Children.Add($act) | Out-Null
     $sweepBrush = New-Object System.Windows.Media.LinearGradientBrush
     $sweepBrush.StartPoint = "0,0.5"; $sweepBrush.EndPoint = "1,0.5"
     $sweepBrush.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#003FA0FF"), 0.30))
@@ -548,7 +550,13 @@ function Set-Activity($chip, $a) {
     $op = [System.Windows.UIElement]::OpacityProperty
     $fxOp = [System.Windows.UIElement]::OpacityProperty
     if ($phase -eq "reading") {
-        if ($a.progress -ne $null) { $chip.act.Text = "$word $([int]([double]$a.progress * 100))%" } else { $chip.act.Text = "$word..." }
+        if ($a.progress -ne $null) {
+            # "Reading 64%" when it fits under the name, else just "64%" (the number matters most)
+            $pct = "$([int]([double]$a.progress * 100))%"; $full = "$word $pct"
+            $m = New-Object System.Windows.Controls.TextBlock; $m.Text = $full; $m.FontFamily = $FONT; $m.FontSize = 9; $m.FontWeight = "SemiBold"
+            $m.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+            if ($chip.ghost -and $m.DesiredSize.Width -gt $chip.ghost.ActualWidth) { $chip.act.Text = $pct } else { $chip.act.Text = $full }
+        } else { $chip.act.Text = "$word..." }
         $chip.act.Foreground = B "#FF7FC4FF"; $chip.act.Visibility = "Visible"   # revving = blue
         if ($chip.actPhase -ne "reading") {
             $sw = [System.Windows.Media.Animation.DoubleAnimation]::new(-1, 1, (Dur 1100))
@@ -839,15 +847,15 @@ function New-Segment($g, $first) {
     $count = New-Object System.Windows.Controls.TextBlock
     $count.FontFamily = $FONT; $count.FontSize = 10; $count.FontWeight = "SemiBold"; $count.Margin = "7,1,0,0"; $count.VerticalAlignment = "Center"
     $dots = New-Object System.Windows.Controls.StackPanel; $dots.Orientation = "Horizontal"; $dots.Margin = "8,0,0,0"; $dots.VerticalAlignment = "Center"
-    # activity ("45%", "31 t/s"): tiny, under the server's name, on a zero-size Canvas so the head never grows
+    # activity ("45%", "31 t/s"): right below the server's name, never wider than it, inside the head's fixed height
     $act = New-Object System.Windows.Controls.TextBlock
-    $act.FontFamily = $FONT; $act.FontSize = 7.5; $act.FontWeight = "Bold"; $act.IsHitTestVisible = $false; $act.TextWrapping = "NoWrap"
-    $act.Foreground = B "#F27FC4FF"
-    $actLayer = New-Object System.Windows.Controls.Canvas; $actLayer.Width = 0; $actLayer.Height = 0
-    $actLayer.VerticalAlignment = "Center"; $actLayer.IsHitTestVisible = $false; $actLayer.ClipToBounds = $false
-    [System.Windows.Controls.Canvas]::SetLeft($act, 7); [System.Windows.Controls.Canvas]::SetTop($act, 5)
-    $actLayer.Children.Add($act) | Out-Null
-    foreach ($el in @($og, $actLayer, $name, $count, $dots)) { $hp.Children.Add($el) | Out-Null }
+    $act.FontFamily = $FONT; $act.FontSize = 8.5; $act.FontWeight = "Bold"; $act.IsHitTestVisible = $false; $act.TextWrapping = "NoWrap"
+    $act.TextTrimming = "CharacterEllipsis"; $act.Foreground = B "#F27FC4FF"; $act.Margin = "7,-3,0,0"; $act.HorizontalAlignment = "Left"
+    $bnd = New-Object System.Windows.Data.Binding "ActualWidth"; $bnd.Source = $name
+    [void]$act.SetBinding([System.Windows.FrameworkElement]::MaxWidthProperty, $bnd)
+    $nameCol = New-Object System.Windows.Controls.StackPanel; $nameCol.Orientation = "Vertical"; $nameCol.VerticalAlignment = "Center"
+    $nameCol.Children.Add($name) | Out-Null; $nameCol.Children.Add($act) | Out-Null
+    foreach ($el in @($og, $nameCol, $count, $dots)) { $hp.Children.Add($el) | Out-Null }
     $head.Child = $hp
     $u.seg = $head; $u.head = $head; $u.orb = $orb; $u.halo = $halo; $u.orbStops = @($s0, $s1, $s2); $u.haloStops = @($h0, $h1)
     $u.name = $name; $u.count = $count; $u.dots = $dots; $u.act = $act; $u.bg = @($b0, $b1)

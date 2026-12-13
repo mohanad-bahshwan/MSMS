@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.9"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.10"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -954,7 +954,8 @@ class Widget:
         # name + count
         tx = x + 10 + 9 + 7
         name_x = tx
-        self.text.draw(cr, g["title"], tx, oy, 11, "bold", (1, 1, 1, 0.92 if g["up"] else 0.5))
+        ny = oy - 4.5 if g["act_text"] else oy
+        self.text.draw(cr, g["title"], tx, ny, 11, "bold", (1, 1, 1, 0.92 if g["up"] else 0.5))
         tx += self.text.width(cr, g["title"], 11, "bold")
         if g["count"]:
             tx += 7
@@ -973,9 +974,10 @@ class Widget:
                     cr.set_source_rgba(dc[0], dc[1], dc[2], a * fa); cr.arc(tx + 2.5, oy, 2.5, 0, 2 * math.pi); cr.fill()
                     tx += 7
                 tx -= 2
-            if g["act_text"]:      # tiny, under the name
+            if g["act_text"]:      # right below the name, never wider than it
                 ac = MINT if g["act_text"].endswith("%") or g["act_text"] == "busy" else hexc("#9DFFB8")
-                self.text.draw(cr, g["act_text"], name_x, oy + 9.5, 7.5, "bold", (ac[0], ac[1], ac[2], 0.95 * fa))
+                at = self.text.fit(cr, g["act_text"], 8.5, "bold", self.text.width(cr, g["title"], 11, "bold"))
+                self.text.draw(cr, at, name_x, oy + 7, 8.5, "bold", (ac[0], ac[1], ac[2], 0.95 * fa))
         cr.restore()
 
     def draw_chip(self, cr, c, x, y, w, now):
@@ -1027,7 +1029,8 @@ class Widget:
             col = (0.75, 0.88, 1, 1)
         else:
             col = (1, 1, 1, c.bright)
-        self.text.draw(cr, c.label(), tx, ly, 12.5, weight, col)
+        ny = ly - 5 if c.act_text else ly      # with a status line, the name moves up and the status sits right below it
+        self.text.draw(cr, c.label(), tx, ny, 12.5, weight, col)
         tx += self.text.width(cr, c.label(), 12.5, weight)
         if not c.model.get("fits", True):
             tx += 6
@@ -1035,9 +1038,13 @@ class Widget:
             cr.new_path(); cr.arc(tx + 4.5, ly - 1.2, 2.4, math.pi, 0); cr.stroke()
             cr.new_path(); rounded(cr, tx + 1, ly - 1.2, 7, 5.6, 1.2); cr.fill()
             tx += 9
-        if c.act_text:            # tiny, under the name: takes no width
+        if c.act_text:            # right below the name, never wider than it
             acol = MINT if c.act == "reading" else hexc("#9DFFB8")
-            self.text.draw(cr, c.act_text, x + 9 + 14 + 8, ly + 10, 7.5, "bold", acol)
+            nw = self.text.width(cr, c.label(), 12.5, "semibold")
+            at = c.act_text
+            if self.text.width(cr, at, 9, "bold") > nw and at.endswith("%"):
+                at = at.split()[-1]                 # "Reading 64%" doesn't fit: just "64%"
+            self.text.draw(cr, self.text.fit(cr, at, 9, "bold", nw), x + 9 + 14 + 8, ly + 7, 9, "bold", acol)
         # progress bar (blue: loading, mint: reading)
         if c.bar_alpha > 0.01:
             bx, bw = x + 22, (w - 22 - 12) * max(0.0, min(1.0, c.bar))
