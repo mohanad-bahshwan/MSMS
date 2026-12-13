@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.18"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.19"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -106,7 +106,7 @@ $FONT = "Segoe UI Variable Text, Segoe UI"
 $PALETTE = @{
     live    = @{ hi = "#D8FFE2"; mid = "#2EE36A"; lo = "#0A6A2B"; glow = "#33FF77"; label = "LIVE" }
     loading = @{ hi = "#D6ECFF"; mid = "#2F8CFF"; lo = "#0B3C8F"; glow = "#3FA0FF"; label = "LOADING" }
-    dead    = @{ hi = "#FFC2C2"; mid = "#F0353A"; lo = "#6E0B0E"; glow = "#FF3B40"; label = "OFFLOADED" }
+    dead    = @{ hi = "#D4D6DB"; mid = "#6C7078"; lo = "#2B2D32"; glow = "#000000"; label = "OFFLOADED" }   # off = grey
     unknown = @{ hi = "#E0E0E0"; mid = "#7E7E86"; lo = "#2E2E33"; glow = "#000000"; label = "NO SIGNAL" }
     idle    = @{ hi = "#FFF1C9"; mid = "#FFC23A"; lo = "#7A4D00"; glow = "#FFC94D"; label = "READY" }
 }
@@ -834,7 +834,7 @@ function Set-Orb($u, $led) {
     Animate-Color $u.haloStops[0] $cp $p.glow 450
     Animate-Color $u.haloStops[1] $cp ("#00" + $p.glow.TrimStart("#")) 450
     $op = [System.Windows.UIElement]::OpacityProperty
-    $glow = @{ live = 0.45; loading = 0.6; idle = 0.4; dead = 0.35 }[$led]
+    $glow = @{ live = 0.45; loading = 0.6; idle = 0.4; dead = 0.0 }[$led]
     if ($led -eq "loading") { $u.orb.BeginAnimation($op, (Pulse 520 1 0.45)) } else { $u.orb.BeginAnimation($op, $null); $u.orb.Opacity = 1 }
     Animate-Double $u.halo $op $glow 450
     $u.led = $led
