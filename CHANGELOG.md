@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0
+
+- **One segment per server.** With A1111 / ComfyUI / SillyTavern set up, the pill shows every server side by side, each with a status light (green: model in memory, blue: loading, amber: running with nothing loaded, red: offline), models in memory / installed (`1/4`, or "no models"), and a dot per model. A busy server shows `45%` / `31 t/s` even when folded.
+- Click a server's name to slide its drawer open with its model chips (one open at a time, remembered); drag the name to move the pill.
+- A1111 / Forge models are now chips of their own: click one to load or unload it. Long lists show the 5 most relevant plus "+N more".
+- With only one server, the pill looks exactly as before.
+
 ## 1.6.1
 
 - **Ports instead of long addresses.** The installers ask for just a port where they already know the computer:

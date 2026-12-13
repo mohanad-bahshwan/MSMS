@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.6.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.7.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -20,7 +20,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 $cfgDir  = Join-Path $env:APPDATA "HMMS"
 $cfgPath = Join-Path $cfgDir "config.json"
 New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-$script:cfg = @{ hidden = @(); left = $null; top = $null; collapsed = $false
+$script:cfg = @{ hidden = @(); left = $null; top = $null; collapsed = $false; expanded = "main"
                  server = "http://localhost:8090"; follow_hermes = $false; hermes_gateway = $false }
 if (Test-Path $cfgPath) {
     try {
@@ -31,6 +31,7 @@ if (Test-Path $cfgPath) {
         if ($j.server) { $script:cfg.server = $j.server }
         if ($j.follow_hermes) { $script:cfg.follow_hermes = $true }
         if ($j.hermes_gateway) { $script:cfg.hermes_gateway = $true }
+        if ($j.PSObject.Properties.Name -contains "expanded") { $script:cfg.expanded = $j.expanded }
     } catch {}
 }
 # Several model servers: config "servers": [{url, name}, ...]. The first runs in this process, each other one
@@ -68,13 +69,14 @@ if ($Slot -gt 0) {      # this pill's own position, hidden models and arrow stat
             if ($sj.hidden) { $script:cfg.hidden = @($sj.hidden) }
             $script:cfg.left = $sj.left; $script:cfg.top = $sj.top
             if ($sj.collapsed) { $script:cfg.collapsed = $true }
+            if ($sj.PSObject.Properties.Name -contains "expanded") { $script:cfg.expanded = $sj.expanded }
         } catch {}
     }
 }
 $script:yoff = 54 * $Slot
 function Save-Config {
     if ($Slot -gt 0) {
-        @{ hidden = $script:cfg.hidden; left = $script:cfg.left; top = $script:cfg.top; collapsed = $script:cfg.collapsed } |
+        @{ hidden = $script:cfg.hidden; left = $script:cfg.left; top = $script:cfg.top; collapsed = $script:cfg.collapsed; expanded = $script:cfg.expanded } |
             ConvertTo-Json | Set-Content -Path $slotPath -Encoding UTF8
     } else { $script:cfg | ConvertTo-Json -Depth 4 | Set-Content -Path $cfgPath -Encoding UTF8 }
 }
@@ -88,6 +90,7 @@ $PALETTE = @{
     loading = @{ hi = "#D6ECFF"; mid = "#2F8CFF"; lo = "#0B3C8F"; glow = "#3FA0FF"; label = "LOADING" }
     dead    = @{ hi = "#FFC2C2"; mid = "#F0353A"; lo = "#6E0B0E"; glow = "#FF3B40"; label = "OFFLOADED" }
     unknown = @{ hi = "#E0E0E0"; mid = "#7E7E86"; lo = "#2E2E33"; glow = "#000000"; label = "NO SIGNAL" }
+    idle    = @{ hi = "#FFF1C9"; mid = "#FFC23A"; lo = "#7A4D00"; glow = "#FFC94D"; label = "READY" }
 }
 function C($hex) { [System.Windows.Media.ColorConverter]::ConvertFromString($hex) }
 function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
@@ -123,7 +126,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
               <TextBlock x:Name="BrandBadge" Text="" FontFamily="$FONT" FontSize="10" FontWeight="SemiBold" Margin="5,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
             </StackPanel>
           </Border>
-          <Rectangle Width="1" Margin="2,7,6,7" Fill="#1FFFFFFF"/>
+          <Rectangle x:Name="BrandDiv" Width="1" Margin="2,7,6,7" Fill="#1FFFFFFF"/>
           <StackPanel x:Name="Chips" Orientation="Horizontal"/>
           <Rectangle Width="1" Margin="4,7,4,7" Fill="#1FFFFFFF"/>
           <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Background="Transparent" Cursor="Hand" ToolTip="Server controls">
@@ -197,7 +200,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
 </Window>
 "@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
-foreach ($n in "Pill","TopRow","Brand","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
+foreach ($n in "Pill","TopRow","Brand","BrandDiv","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
 
@@ -237,6 +240,7 @@ function Hover-Text($m) {
     if ($m.svc -ne $null) {      # A1111 / ComfyUI / SillyTavern chip
         $v = @($script:last.services)[$m.svc]
         $t = "$($v.name)$DOT$($m.name)"
+        if ($m.mid) { $t += "$DOT$($PALETTE[$m.state].label)" }
         if ($v.info) { $t += "$DOT$($v.info)" }
         return $t
     }
@@ -625,12 +629,298 @@ function Build-SvcMenu($i) {
     if ($ms.Count -eq 0) { New-MenuRow ([char]0xE946) "No models found" "none" "#99FFFFFF" $false $box | Out-Null }
 }
 
+# ---------- several servers: one segment each, like an accordion ----------
+function Build-SvcModelMenu($i, $mid) {
+    $box = $ModelMenuItems
+    $box.Children.Clear()
+    $v = @($script:last.services)[$i]
+    $m = @($v.models | Where-Object { $_.id -eq $mid }) | Select-Object -First 1
+    if (-not $m) { Build-SvcMenu $i; return }
+    $p = $PALETTE[[string]$m.state]; if (-not $p) { $p = $PALETTE.unknown }
+    $h = New-Object System.Windows.Controls.StackPanel; $h.Margin = "12,8,12,6"
+    $t1 = New-Object System.Windows.Controls.TextBlock
+    $t1.Text = $m.name; $t1.FontFamily = $FONT; $t1.FontSize = 13; $t1.FontWeight = "SemiBold"; $t1.Foreground = B "#F2FFFFFF"
+    $t2 = New-Object System.Windows.Controls.TextBlock
+    $t2.Text = "$($v.name)   -   $($p.label)"; $t2.FontFamily = $FONT; $t2.FontSize = 10.5; $t2.FontWeight = "SemiBold"
+    $t2.Foreground = B $p.mid; $t2.Margin = "0,2,0,0"
+    $h.Children.Add($t1) | Out-Null; $h.Children.Add($t2) | Out-Null
+    $box.Children.Add($h) | Out-Null
+    New-MenuSep $box
+    if (-not $v.up) {
+        New-MenuRow ([char]0xE71A) "$($v.name) isn't running" "none" "#99FFFFFF" $false $box | Out-Null
+    } elseif ($m.state -eq "live") {
+        $txt = "Unload"; if ($v.kind -eq "comfyui") { $txt = "Free VRAM (unload models)" }
+        if ($v.can_unload) { New-MenuRow ([char]0xE898) $txt "svc:${i}:unload" "#FF8A8E" $true $box | Out-Null }
+    } elseif ($m.state -eq "loading") {
+        New-MenuRow ([char]0xE895) "Loading..." "none" "#6FB8FF" $false $box | Out-Null
+    } elseif ($v.kind -eq "comfyui") {
+        New-MenuRow ([char]0xE946) "ComfyUI loads it when a workflow uses it" "none" "#99FFFFFF" $false $box | Out-Null
+    } elseif ($v.can_load -and -not $v.loading) {
+        New-MenuRow ([char]0xE768) "Load" "svc:${i}:load:$($m.id)" "#6FB8FF" $true $box | Out-Null
+        $cur = @($v.models | Where-Object { $_.state -eq "live" }) | Select-Object -First 1
+        if ($cur) {
+            $n = New-Object System.Windows.Controls.TextBlock
+            $n.Text = "Unloads $($cur.short)"; $n.FontFamily = $FONT; $n.FontSize = 10.5
+            $n.Foreground = B "#73FFFFFF"; $n.Margin = "48,-3,12,4"
+            $box.Children.Add($n) | Out-Null
+        }
+    } elseif ($v.message) {
+        New-MenuRow ([char]0xE946) $v.message "none" "#FFC94D" $false $box | Out-Null
+    }
+    New-MenuSep $box
+    New-MenuRow ([char]0xE8FD) "All models..." "svcall:$i" "#B3FFFFFF" $true $box | Out-Null
+}
+
+function New-Fake($id, $i, $name, $short, $state) {
+    return [pscustomobject]@{ id = $id; mid = $null; svc = $i; name = $name; short = $short; state = $state; size_gb = 0; fits = $true }
+}
+function Build-Groups($s) {
+    $svcs = @(); if ($s -and $s.services) { $svcs = @($s.services) }
+    if (-not $s -or $svcs.Count -eq 0) { return $null }
+    $list = New-Object System.Collections.ArrayList
+    $mains = @($s.models | Where-Object { $script:cfg.hidden -notcontains $_.id })
+    [void]$list.Add(@{ key = "main"; title = (Label-Text); kind = "main"; up = ($s.server -eq "up"); all = $mains; models = $mains; act = $s.activity; svc = $null })
+    for ($i = 0; $i -lt $svcs.Count; $i++) {
+        $v = $svcs[$i]
+        if ($v.kind -eq "sillytavern") {
+            $st = "dead"; $sh = "offline"; if ($v.up) { $st = "live"; $sh = "running" }
+            $ms = @(New-Fake "svc:${i}:@" $i $v.name $sh $st)
+        } else {
+            $ms = @()
+            foreach ($m in @($v.models)) {
+                if (-not $m) { continue }
+                $st = [string]$m.state; if (-not $PALETTE.ContainsKey($st)) { $st = "unknown" }
+                $ms += [pscustomobject]@{ id = "svc:${i}:$($m.id)"; mid = [string]$m.id; svc = $i; name = [string]$m.name; short = [string]$m.short; state = $st; size_gb = 0; fits = $true }
+            }
+        }
+        [void]$list.Add(@{ key = "svc:$i"; title = [string]$v.name; kind = [string]$v.kind; up = [bool]$v.up; all = $ms; models = $ms; act = $v.activity; svc = $i; info = $v.info })
+    }
+    foreach ($g in $list) {
+        $states = @($g.all | ForEach-Object { $_.state })
+        $g.live = @($states | Where-Object { $_ -eq "live" }).Count
+        $g.total = $states.Count
+        if (-not $g.up) { $g.led = "dead" }
+        elseif ($states -contains "loading") { $g.led = "loading" }
+        elseif ($g.live -gt 0) { $g.led = "live" }
+        else { $g.led = "idle" }
+        if ($g.kind -eq "sillytavern") { $g.count = ""; $g.countCol = "#00000000" }
+        elseif (-not $g.up) { $g.count = "offline"; $g.countCol = "#FF7A7E" }
+        elseif ($g.total -eq 0) { $g.count = "no models"; $g.countCol = "#FF7A7E" }
+        else { $g.count = "$($g.live)/$($g.total)"; if ($g.live -gt 0) { $g.countCol = "#7CFFA4" } else { $g.countCol = "#FFC94D" } }
+        $g.actText = ""
+        $a = $g.act
+        if ($a -and ($a.phase -eq "reading" -or $a.phase -eq "generating")) {
+            if ($a.progress -ne $null) { $g.actText = "$([int]([double]$a.progress * 100))%" } else { $g.actText = "busy" }
+        } elseif ($a -and $a.phase -eq "writing") { $g.actText = "$([Math]::Round([double]$a.tps)) t/s" }
+        # chips in the drawer: what's in memory first; long lists end in "+N more"
+        $vis = @($g.models)
+        if ($g.svc -ne $null -and $g.kind -ne "sillytavern") {
+            $rank = { if ($_.state -eq "live") { 0 } elseif ($_.state -eq "loading") { 1 } else { 2 } }
+            $vis = @($vis | Sort-Object -Property @{ Expression = $rank }, @{ Expression = { [array]::IndexOf($g.models, $_) } })
+            if ($vis.Count -gt 6) {
+                $more = $vis.Count - 5
+                $vis = @($vis[0..4]) + @(New-Fake "svc:$($g.svc):+more" $g.svc "$more more models" "+$more more" "unknown")
+            }
+            if ($vis.Count -eq 0) { $vis = @(New-Fake "svc:$($g.svc):+more" $g.svc "No models found" "No models" "unknown") }
+        } elseif ($vis.Count -eq 0) {
+            $vis = @([pscustomobject]@{ id = "<empty>"; name = "No models shown"; state = "unknown"; size_gb = 0; fits = $true })
+        }
+        $g.visible = $vis
+    }
+    return $list
+}
+function Expanded-Key {
+    $k = $script:cfg.expanded
+    if ($k -eq $null) { return $null }
+    foreach ($g in $script:groups) { if ($g.key -eq $k) { return $k } }
+    return "main"
+}
+function Set-Orb($u, $led) {
+    $p = $PALETTE[$led]
+    $cp = [System.Windows.Media.GradientStop]::ColorProperty
+    Animate-Color $u.orbStops[0] $cp $p.hi 450
+    Animate-Color $u.orbStops[1] $cp $p.mid 450
+    Animate-Color $u.orbStops[2] $cp $p.lo 450
+    Animate-Color $u.haloStops[0] $cp $p.glow 450
+    Animate-Color $u.haloStops[1] $cp ("#00" + $p.glow.TrimStart("#")) 450
+    $op = [System.Windows.UIElement]::OpacityProperty
+    $glow = @{ live = 0.6; loading = 0.65; idle = 0.4; dead = 0.3 }[$led]
+    if ($led -eq "loading") { $u.orb.BeginAnimation($op, (Pulse 520 1 0.45)) } else { $u.orb.BeginAnimation($op, $null); $u.orb.Opacity = 1 }
+    Animate-Double $u.halo $op $glow 450
+    $u.led = $led
+}
+function New-Segment($g, $first) {
+    $u = @{ key = $g.key; open = $false; led = $null }
+    $seg = New-Object System.Windows.Controls.Border
+    $seg.CornerRadius = 15; $seg.BorderThickness = 1; $seg.Height = 30; $seg.VerticalAlignment = "Center"
+    if (-not $first) { $seg.Margin = "5,0,0,0" }
+    $bg = New-Object System.Windows.Media.LinearGradientBrush; $bg.StartPoint = "0,0"; $bg.EndPoint = "0,1"
+    $bg.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#0CFFFFFF"), 0))
+    $bg.GradientStops.Add([System.Windows.Media.GradientStop]::new((C "#05FFFFFF"), 1))
+    $seg.Background = $bg
+    $edge = New-Object System.Windows.Media.LinearGradientBrush; $edge.StartPoint = "0,0.5"; $edge.EndPoint = "1,0.5"
+    $e0 = [System.Windows.Media.GradientStop]::new((C "#00FFFFFF"), 0)
+    $e1 = [System.Windows.Media.GradientStop]::new((C "#00FFFFFF"), 0.35)
+    $e2 = [System.Windows.Media.GradientStop]::new((C "#00FFFFFF"), 1)
+    $edge.GradientStops.Add($e0); $edge.GradientStops.Add($e1); $edge.GradientStops.Add($e2)
+    $seg.BorderBrush = $edge
+    $row = New-Object System.Windows.Controls.StackPanel; $row.Orientation = "Horizontal"
+    # head: orb, name, count, a dot per model, what it's doing
+    $head = New-Object System.Windows.Controls.Border
+    $head.CornerRadius = 14; $head.Padding = "10,0,11,0"; $head.Background = B "#00FFFFFF"; $head.Cursor = "Hand"
+    $head.Tag = $g.key
+    Set-Hover $head "#00FFFFFF" "#10FFFFFF"
+    $head.Add_PreviewMouseLeftButtonDown({ param($sn, $e) $script:pressHead = $sn.Tag })
+    $hp = New-Object System.Windows.Controls.StackPanel; $hp.Orientation = "Horizontal"; $hp.VerticalAlignment = "Center"
+    $og = New-Object System.Windows.Controls.Grid; $og.Width = 9; $og.Height = 9; $og.VerticalAlignment = "Center"
+    $halo = New-Object System.Windows.Shapes.Ellipse; $halo.IsHitTestVisible = $false; $halo.Opacity = 0
+    $hg = New-Object System.Windows.Media.RadialGradientBrush
+    $h0 = [System.Windows.Media.GradientStop]::new((C "#000000"), 0.2)
+    $h1 = [System.Windows.Media.GradientStop]::new((C "#00000000"), 1)
+    $hg.GradientStops.Add($h0); $hg.GradientStops.Add($h1); $halo.Fill = $hg
+    $halo.RenderTransformOrigin = "0.5,0.5"; $halo.RenderTransform = New-Object System.Windows.Media.ScaleTransform 2.6, 2.6
+    $orb = New-Object System.Windows.Shapes.Ellipse
+    $rg = New-Object System.Windows.Media.RadialGradientBrush
+    $rg.GradientOrigin = "0.35,0.3"; $rg.Center = "0.45,0.42"; $rg.RadiusX = 0.62; $rg.RadiusY = 0.62
+    $s0 = [System.Windows.Media.GradientStop]::new((C "#E0E0E0"), 0)
+    $s1 = [System.Windows.Media.GradientStop]::new((C "#7E7E86"), 0.55)
+    $s2 = [System.Windows.Media.GradientStop]::new((C "#2E2E33"), 1)
+    $rg.GradientStops.Add($s0); $rg.GradientStops.Add($s1); $rg.GradientStops.Add($s2)
+    $orb.Fill = $rg
+    $og.Children.Add($halo) | Out-Null; $og.Children.Add($orb) | Out-Null
+    $name = New-Object System.Windows.Controls.TextBlock
+    $name.Text = $g.title; $name.FontFamily = $FONT; $name.FontSize = 11; $name.FontWeight = "Bold"; $name.Margin = "7,0,0,0"
+    $name.VerticalAlignment = "Center"; $name.Foreground = B "#EBFFFFFF"
+    $count = New-Object System.Windows.Controls.TextBlock
+    $count.FontFamily = $FONT; $count.FontSize = 10; $count.FontWeight = "SemiBold"; $count.Margin = "7,1,0,0"; $count.VerticalAlignment = "Center"
+    $dots = New-Object System.Windows.Controls.StackPanel; $dots.Orientation = "Horizontal"; $dots.Margin = "8,0,0,0"; $dots.VerticalAlignment = "Center"
+    $act = New-Object System.Windows.Controls.TextBlock
+    $act.FontFamily = $FONT; $act.FontSize = 10; $act.FontWeight = "Bold"; $act.Margin = "7,1,0,0"; $act.VerticalAlignment = "Center"
+    $act.Foreground = B "#F26FF5C8"
+    foreach ($el in @($og, $name, $count, $dots, $act)) { $hp.Children.Add($el) | Out-Null }
+    $head.Child = $hp
+    # drawer: the server's model chips; it slides open / shut
+    $drawer = New-Object System.Windows.Controls.Border; $drawer.ClipToBounds = $true; $drawer.Width = 0; $drawer.Opacity = 0
+    $chips = New-Object System.Windows.Controls.StackPanel; $chips.Orientation = "Horizontal"; $chips.Margin = "1,0,3,0"
+    $drawer.Child = $chips
+    $row.Children.Add($head) | Out-Null; $row.Children.Add($drawer) | Out-Null
+    $seg.Child = $row
+    $u.seg = $seg; $u.head = $head; $u.orb = $orb; $u.halo = $halo; $u.orbStops = @($s0, $s1, $s2); $u.haloStops = @($h0, $h1)
+    $u.name = $name; $u.count = $count; $u.dots = $dots; $u.act = $act; $u.drawer = $drawer; $u.chips = $chips; $u.edge = @($e0, $e1, $e2)
+    return $u
+}
+function Set-Drawer($u, $open, $animate) {
+    $u.open = $open
+    $wp = [System.Windows.FrameworkElement]::WidthProperty
+    $op = [System.Windows.UIElement]::OpacityProperty
+    $d = $u.drawer
+    $ms = 320; if (-not $animate) { $ms = 1 }
+    $p = $PALETTE[$u.led]; if (-not $p) { $p = $PALETTE.unknown }
+    $hex = $p.mid.TrimStart("#")
+    $cp = [System.Windows.Media.GradientStop]::ColorProperty
+    if ($open) {
+        $d.Child.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+        $to = $d.Child.DesiredSize.Width
+        $from = $d.ActualWidth
+        $an = [System.Windows.Media.Animation.DoubleAnimation]::new($from, $to, (Dur $ms))
+        $an.EasingFunction = Ease
+        $hold = $u
+        $an.Add_Completed({
+            # done sliding: let the drawer size itself again (activity text can grow)
+            if ($hold.open) { $hold.drawer.BeginAnimation([System.Windows.FrameworkElement]::WidthProperty, $null); $hold.drawer.Width = [double]::NaN }
+        }.GetNewClosure())
+        $d.BeginAnimation($wp, $an)
+        Animate-Double $d $op 1 ($ms + 80)
+        $u.dots.Visibility = "Collapsed"; $u.act.Visibility = "Collapsed"
+        Animate-Color $u.edge[0] $cp "#8C$hex" 400; Animate-Color $u.edge[1] $cp "#38$hex" 400; Animate-Color $u.edge[2] $cp "#1F$hex" 400
+    } else {
+        $an = [System.Windows.Media.Animation.DoubleAnimation]::new($d.ActualWidth, 0, (Dur $ms))
+        $an.EasingFunction = Ease
+        $d.BeginAnimation($wp, $an)
+        Animate-Double $d $op 0 ([Math]::Max(1, $ms - 80))
+        $u.dots.Visibility = "Visible"; $u.dots.Opacity = 0; Animate-Double $u.dots $op 1 ($ms + 100)
+        if ($u.act.Text) { $u.act.Visibility = "Visible" }
+        foreach ($st in $u.edge) { Animate-Color $st $cp "#00$hex" 300 }
+    }
+}
+function Toggle-Group($key) {
+    if ((Expanded-Key) -eq $key) { $script:cfg.expanded = $null } else { $script:cfg.expanded = $key }
+    Save-Config
+    $exp = Expanded-Key
+    foreach ($u in $script:segs.Values) {
+        $want = ($u.key -eq $exp)
+        if ($want -ne $u.open) { Set-Drawer $u $want $true }
+    }
+}
+$script:groups = $null; $script:segs = @{}; $script:pressHead = $null
+function Render-Groups($s) {
+    $groups = $script:groups
+    $order = "G|" + (($groups | ForEach-Object { "$($_.key)=$($_.title):" + (($_.visible | ForEach-Object { $_.id }) -join ",") }) -join "|")
+    if ($order -ne $script:order) {
+        $script:order = $order
+        $Chips.Children.Clear(); $script:chipMap = @{}
+        $old = $script:segs; $script:segs = @{}
+        $Brand.Visibility = "Collapsed"; $BrandDiv.Visibility = "Collapsed"
+        $first = $true
+        foreach ($g in $groups) {
+            $u = New-Segment $g $first; $first = $false
+            $script:segs[$g.key] = $u
+            foreach ($m in $g.visible) {
+                $c = New-Chip $m; $script:chipMap[$m.id] = $c; $u.chips.Children.Add($c.root) | Out-Null
+            }
+            $Chips.Children.Add($u.seg) | Out-Null
+            Set-Orb $u $g.led
+            $wasOpen = $old[$g.key] -and $old[$g.key].open
+            if ($g.key -eq (Expanded-Key)) { Set-Drawer $u $true (-not $wasOpen) }
+        }
+    }
+    $script:anyLoading = $false; $script:revBucket = 0; $script:anyReading = $false
+    $exp = Expanded-Key
+    foreach ($g in $groups) {
+        $u = $script:segs[$g.key]; if (-not $u) { continue }
+        if ($u.led -ne $g.led) { Set-Orb $u $g.led; if ($u.open) { Set-Drawer $u $true $false } }
+        if ($g.up) { $u.name.Foreground = B "#EBFFFFFF" } else { $u.name.Foreground = B "#80FFFFFF" }
+        $u.count.Text = $g.count; $u.count.Foreground = B $g.countCol
+        if ($g.count) { $u.count.Visibility = "Visible" } else { $u.count.Visibility = "Collapsed" }
+        $u.act.Text = $g.actText
+        if ($g.actText -and -not $u.open) { $u.act.Visibility = "Visible" } else { $u.act.Visibility = "Collapsed" }
+        # a dot per model (up to 8)
+        $u.dots.Children.Clear()
+        if ($g.kind -ne "sillytavern") {
+            foreach ($m in @($g.all | Select-Object -First 8)) {
+                $dot = New-Object System.Windows.Shapes.Ellipse; $dot.Width = 5; $dot.Height = 5; $dot.Margin = "0,0,2,0"
+                $pc = $PALETTE[[string]$m.state]; if (-not $pc) { $pc = $PALETTE.unknown }
+                $dot.Fill = B $pc.mid
+                if ($m.state -eq "live" -or $m.state -eq "loading") { $dot.Opacity = 0.95 } else { $dot.Opacity = 0.55 }
+                $u.dots.Children.Add($dot) | Out-Null
+            }
+        }
+        if ($u.dots.Children.Count -eq 0) { $u.dots.Visibility = "Collapsed" } elseif (-not $u.open) { $u.dots.Visibility = "Visible" }
+        $tip = $g.title
+        if ($g.info) { $tip += "$DOT$($g.info)" }
+        $u.head.ToolTip = $tip
+        foreach ($m in $g.visible) {
+            $c = $script:chipMap[$m.id]; if (-not $c) { continue }
+            Set-ChipState $c $m $g.up
+            if ($ACTIVITY) {
+                $on = $false
+                if ($g.svc -eq $null) { $on = ($m.id -eq $s.current) } else { $on = ($m.state -eq "live") }
+                $a = $null; if ($on) { $a = $g.act }
+                Set-Activity $c $a
+            }
+        }
+        if ($g.actText -and $g.key -ne $exp -and $g.act -and ($g.act.phase -eq "reading" -or $g.act.phase -eq "generating")) { $script:anyReading = $true }
+    }
+}
+
 function Chip-Click($id) {
     if ($id.StartsWith("<")) { Build-Menu; $Menu.IsOpen = $true; return }
     if ($id.StartsWith("svc:")) {
         $chip = $script:chipMap[$id]; if (-not $chip -or $script:last -eq $null) { return }
         $Menu.IsOpen = $false
-        Build-SvcMenu ([int]$id.Substring(4))
+        $parts = $id.Split(":", 3)
+        if ($parts.Count -ge 3 -and $chip.model.mid) { Build-SvcModelMenu ([int]$parts[1]) $chip.model.mid }
+        else { Build-SvcMenu ([int]$parts[1]) }
         $ModelMenu.PlacementTarget = $chip.root
         $ModelMenu.IsOpen = $true
         return
@@ -769,12 +1059,14 @@ function Menu-Click($row, $key) {
             $script:cfg.hidden = @($script:cfg.hidden) + $key.Substring(5); Save-Config; $script:order = ""; Render
         }
         "do:*"      { $ModelMenu.IsOpen = $false; Send-Action $key.Substring(3) $null }
+        "svcall:*"  { }
         "svc:*"     {
             $ModelMenu.IsOpen = $false
             $parts = $key.Split(":", 4)      # svc:<i>:<op>[:<model id>]
             $mid = $null; if ($parts.Count -gt 3) { $mid = $parts[3] }
             Send-SvcAction ([int]$parts[1]) $parts[2] $mid
         }
+        "svcall:*"  { Build-SvcMenu ([int]$key.Substring(7)) }
         "none"      { }
         "reset" { $script:cfg.left = $null; $script:cfg.top = $null; Save-Config; Place-Window; $Menu.IsOpen = $false }
         "exit"  { $win.Close() }   # quits until next login (or run it again)
@@ -821,10 +1113,11 @@ $win.Add_MouseLeftButtonDown({
     param($s, $e)
     if ($script:cfg.collapsed -or $script:sliding) { return }
     $l0 = $win.Left; $t0 = $win.Top
+    $ph = $script:pressHead; $script:pressHead = $null
     try { $win.DragMove() } catch {}
     if ([Math]::Abs($win.Left - $l0) + [Math]::Abs($win.Top - $t0) -gt 2) {
         $script:cfg.left = $win.Left; $script:cfg.top = $win.Top; Save-Config
-    }
+    } elseif ($ph) { Toggle-Group $ph }     # a click (not a drag) on a server's name opens / folds it
 })
 # keep the pill centred while its width changes, unless the user moved it
 $win.Add_SizeChanged({ param($s, $e) if ($script:cfg.left -eq $null -and $e.WidthChanged -and -not $script:cfg.collapsed -and -not $script:sliding) { $win.Left = $win.Left - ($e.NewSize.Width - $e.PreviousSize.Width) / 2 } })
@@ -898,13 +1191,20 @@ $BrandText.Text = (Label-Text)
 $script:lastError = $null
 function Render {
     $s = $script:last
+    $script:groups = Build-Groups $s
+    if ($script:groups -ne $null) {
+        Render-Groups $s
+        Pill-Mood
+        Announce-Action $s
+        return
+    }
+    if ($Brand.Visibility -ne "Visible") { $Brand.Visibility = "Visible"; $BrandDiv.Visibility = "Visible"; $script:segs = @{} }
     $models = @()
     if ($s) { $models = @($s.models | Where-Object { $script:cfg.hidden -notcontains $_.id }) }
     $order = ($models | ForEach-Object { $_.id }) -join "|"
     if ($s -eq $null) { $order = "<offline>" }
     if ($models.Count -eq 0 -and $s) { $order = "<empty>" }
-    $svcs = @(); if ($s -and $s.services) { $svcs = @($s.services) }
-    for ($i = 0; $i -lt $svcs.Count; $i++) { $order += "||svc$i=$($svcs[$i].name)" }
+    $svcs = @()
 
     if ($order -ne $script:order) {
         $script:order = $order
@@ -958,18 +1258,24 @@ function Render {
         }
     }
     # [/ACTIVITY]
-    if ($script:anyLoading) {
-        if ($script:pillMode -ne "rev:$($script:revBucket)") { $script:pillMode = "rev:$($script:revBucket)"; Pill-Rev $script:revBucket }
-    } elseif ($script:pillMode -eq "lock" -and [DateTime]::Now -lt $script:lockUntil) {
-    } elseif ($script:anyReading) {
-        if ($script:pillMode -ne "read") { $script:pillMode = "read"; Pill-Read }   # [ACTIVITY]
-    } elseif ($script:pillMode -ne "calm") { $script:pillMode = "calm"; Pill-Calm }
+    Pill-Mood
     switch ($s.server) {
         "up"        { $BrandText.Foreground = B "#73FFFFFF"; $BrandBadge.Visibility = "Collapsed"; $Brand.ToolTip = "$($script:engine) server running" }
         "stopped"   { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "OFF"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "$($script:engine) server stopped" }
         "unhealthy" { $BrandText.Foreground = B "#FF7A7E"; $BrandBadge.Text = "CRASHED"; $BrandBadge.Foreground = B "#FF7A7E"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "$($script:engine) crashed: $($s.error)`nRestart it from the power menu" }
         default     { $BrandText.Foreground = B "#FFC94D"; $BrandBadge.Text = "..."; $BrandBadge.Foreground = B "#FFC94D"; $BrandBadge.Visibility = "Visible"; $Brand.ToolTip = "$($script:engine) server starting" }
     }
+    Announce-Action $s
+}
+function Pill-Mood {
+    if ($script:anyLoading) {
+        if ($script:pillMode -ne "rev:$($script:revBucket)") { $script:pillMode = "rev:$($script:revBucket)"; Pill-Rev $script:revBucket }
+    } elseif ($script:pillMode -eq "lock" -and [DateTime]::Now -lt $script:lockUntil) {
+    } elseif ($script:anyReading) {
+        if ($script:pillMode -ne "read") { $script:pillMode = "read"; Pill-Read }   # [ACTIVITY]
+    } elseif ($script:pillMode -ne "calm") { $script:pillMode = "calm"; Pill-Calm }
+}
+function Announce-Action($s) {
     # announce the end of an action the helper finished (load done, restart done, ...)
     $a = $s.action
     if ($a -and $a.ts -and $a.ts -ne $script:seenActionTs -and -not $a.busy -and $a.message) {

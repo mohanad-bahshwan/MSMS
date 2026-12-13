@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.6.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.7.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -56,8 +56,9 @@ PALETTE = {
     "loading": {"hi": "#D6ECFF", "mid": "#2F8CFF", "lo": "#0B3C8F", "glow": "#3FA0FF", "label": "LOADING"},
     "dead":    {"hi": "#FFC2C2", "mid": "#F0353A", "lo": "#6E0B0E", "glow": "#FF3B40", "label": "OFFLOADED"},
     "unknown": {"hi": "#E0E0E0", "mid": "#7E7E86", "lo": "#2E2E33", "glow": "#000000", "label": "NO SIGNAL"},
+    "idle":    {"hi": "#FFF1C9", "mid": "#FFC23A", "lo": "#7A4D00", "glow": "#FFC94D", "label": "READY"},
 }
-GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.55, "unknown": 0.0}
+GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.55, "unknown": 0.0, "idle": 0.6}
 REV_MS = [720, 520, 360, 240, 150]          # rev-up pulse per fifth of the load: idle -> redline
 BLUE, MINT, GREEN, BLACK = hexc("#3FA0FF"), hexc("#6FF5C8"), hexc("#33FF77"), hexc("#000000")
 DOT = "  ·  "
@@ -294,6 +295,8 @@ class Widget:
         self.seen_action = None
         self.mode = "collapsed" if self.cfg.get("collapsed") else "pill"
         self.latest = None           # newest version on GitHub, once checked
+        self.groups = None           # several servers: one segment each (None = the classic single-server pill)
+        self.gstate = {}             # per segment: open (0..1), hover, LED colour, pulse phase
         self.pill_alpha = 1.0
         self.regions = []
         self.hover_region = None
@@ -313,6 +316,83 @@ class Widget:
     def label(self):
         return f"{self.engine} · {self.name}" if self.name else self.engine
 
+    # ----- several servers: one segment each, like an accordion -----
+    def build_groups(self, s):
+        svcs = (s or {}).get("services") or []
+        if not s or not svcs:
+            return None
+        groups = []
+        mains = [m for m in s["models"] if m["id"] not in self.cfg["hidden"]]
+        a = s.get("activity") or {}
+        groups.append({"key": "main", "title": self.label(), "kind": "main", "up": s.get("server") == "up",
+                       "models": mains, "all": mains, "act": a, "info": "", "svc": None})
+        for i, v in enumerate(svcs):
+            if v.get("kind") == "sillytavern":
+                ms = [{"id": f"svc:{i}:@", "mid": None, "svc": i, "name": v.get("name", ""), "fits": True,
+                       "short": "running" if v.get("up") else "offline", "state": "live" if v.get("up") else "dead"}]
+            else:
+                ms = [dict(m, id=f"svc:{i}:{m['id']}", mid=m["id"], svc=i, fits=True) for m in v.get("models") or []]
+            groups.append({"key": f"svc:{i}", "title": v.get("name", ""), "kind": v.get("kind"), "up": bool(v.get("up")),
+                           "models": ms, "all": ms, "act": v.get("activity") or {}, "info": v.get("info", ""), "svc": i})
+        for g in groups:
+            states = [m["state"] for m in g["all"]]
+            g["live"] = sum(1 for x in states if x == "live")
+            g["total"] = len(states)
+            if not g["up"]:
+                g["led"] = "dead"
+            elif "loading" in states:
+                g["led"] = "loading"
+            elif g["live"]:
+                g["led"] = "live"
+            else:
+                g["led"] = "idle"
+            if g["kind"] == "sillytavern":
+                g["count"], g["count_col"] = ("", None)
+            elif not g["up"]:
+                g["count"], g["count_col"] = "offline", "#FF7A7E"
+            elif not g["total"]:
+                g["count"], g["count_col"] = "no models", "#FF7A7E"
+            else:
+                g["count"], g["count_col"] = f"{g['live']}/{g['total']}", "#7CFFA4" if g["live"] else "#FFC94D"
+            ph = (g["act"] or {}).get("phase")
+            p = (g["act"] or {}).get("progress")
+            if ph in ("reading", "generating"):
+                g["act_text"] = f"{int(float(p) * 100)}%" if p is not None else "busy"
+            elif ph == "writing":
+                g["act_text"] = f"{round(float(g['act'].get('tps') or 0))} t/s"
+            else:
+                g["act_text"] = ""
+            # chips shown when the segment is open: what's in memory first; long lists end in "+N more"
+            vis = g["models"]
+            if g["svc"] is not None and g["kind"] != "sillytavern":
+                vis = sorted(vis, key=lambda m: {"live": 0, "loading": 1}.get(m["state"], 2))
+                if len(vis) > 6:
+                    more = len(vis) - 5
+                    vis = vis[:5] + [{"id": f"svc:{g['svc']}:+more", "mid": None, "svc": g["svc"], "fits": True,
+                                      "name": f"{more} more models", "short": f"+{more} more", "state": "unknown"}]
+                if not vis:
+                    vis = [{"id": f"svc:{g['svc']}:+more", "mid": None, "svc": g["svc"], "fits": True,
+                            "name": "No models found", "short": "No models", "state": "unknown"}]
+            elif not vis:
+                vis = [{"id": "<empty>", "name": "No models shown", "state": "unknown", "fits": True}]
+            g["visible"] = vis
+        return groups
+
+    def expanded(self):
+        keys = [g["key"] for g in self.groups or []]
+        k = self.cfg.get("expanded", "main")
+        return k if k in keys or k is None else "main"
+
+    def toggle_group(self, key):
+        self.cfg["expanded"] = None if self.expanded() == key else key
+        self.save()
+        for g in self.groups or []:
+            if g["key"] == key:
+                for m in g["visible"]:
+                    c = self.chips.get(m["id"])
+                    if c:
+                        c.appear = 0.0
+
     def on_status(self, s, now):
         if s is None:
             self.fails += 1
@@ -322,6 +402,9 @@ class Widget:
             self.fails, self.last = 0, s
             self.engine = s.get("engine") or "MLX"
         s = self.last
+        self.groups = self.build_groups(s)
+        if self.groups is not None:
+            return self.on_status_groups(s, now)
         models = [m for m in (s["models"] if s else []) if m["id"] not in self.cfg["hidden"]]
         order = "<offline>" if s is None else ("<empty>" if not models else "|".join(m["id"] for m in models))
         svcs = (s.get("services") or []) if s else []
@@ -365,6 +448,35 @@ class Widget:
         elif self.seen_action is None:
             self.seen_action = a.get("ts", 0)
 
+    def on_status_groups(self, s, now):
+        allm = [m for g in self.groups for m in g["visible"]]
+        order = "G|" + "|".join(m["id"] for m in allm)
+        if order != self.order:
+            self.order, old, self.chips = order, self.chips, {}
+            for m in allm:
+                self.chips[m["id"]] = old.get(m["id"]) or Chip(m)
+        self.any_loading = self.any_reading = False
+        self.rev_bucket = 0
+        for g in self.groups:
+            for m in g["visible"]:
+                c = self.chips[m["id"]]
+                c.update(m, self, now)
+                if ACTIVITY:
+                    cur = m.get("mid") if g["svc"] is not None else m["id"]
+                    on = (g["svc"] is None and cur == s.get("current")) or (g["svc"] is not None and m["state"] == "live")
+                    c.set_activity(g["act"] if on else None, self)
+            if g["act_text"] and g["key"] != self.expanded():
+                self.any_reading = self.any_reading or g["act"].get("phase") in ("reading", "generating")
+        if self.hover_info and self.hover_id in self.chips:
+            self.toast_text = self.hover_text(self.chips[self.hover_id].model)
+        a = s.get("action") or {}
+        if a.get("ts") and a["ts"] != self.seen_action and not a.get("busy") and a.get("message"):
+            if self.seen_action is not None:
+                self.toast(a["message"], "ok" if a.get("ok") else "err")
+            self.seen_action = a["ts"]
+        elif self.seen_action is None:
+            self.seen_action = a.get("ts", 0)
+
     # ----- messages under the pill -----
     def toast(self, text, kind="info", now=None):
         self.toast_text = text
@@ -375,7 +487,9 @@ class Widget:
     def hover_text(self, m):
         if "svc" in m:              # A1111 / ComfyUI / SillyTavern chip
             v = ((self.last or {}).get("services") or [{}] * (m["svc"] + 1))[m["svc"]]
-            return f"{v.get('name', '')}{DOT}{m['name']}" + (f"{DOT}{v['info']}" if v.get("info") else "")
+            lab = "" if m["id"].endswith(("+more", ":@")) or m["id"].startswith("svc:") and m["id"].count(":") == 1 \
+                else DOT + PALETTE.get(m["state"], PALETTE["unknown"])["label"]
+            return f"{v.get('name', '')}{DOT}{m['name']}{lab}" + (f"{DOT}{v['info']}" if v.get("info") else "")
         t = f"{m.get('name', m['id'])}{DOT}{PALETTE[m['state']]['label']}{DOT}{m.get('size_gb', '?')} GB"
         return t + (DOT + "too big" if not m.get("fits", True) else "")
 
@@ -394,6 +508,14 @@ class Widget:
     def step(self, dt, now):
         for c in self.chips.values():
             c.step(dt, now)
+        exp = self.expanded() if self.groups else None
+        for g in self.groups or []:
+            gs = self.gstate.setdefault(g["key"], {"open": 0.0, "hover": 0.0, "col": hexc(PALETTE[g["led"]]["mid"]), "ph": 0.0})
+            gs["open"] = approach(gs["open"], 1.0 if g["key"] == exp else 0.0, dt, 10)
+            hov = self.hover_region and self.hover_region[0] == "ghead" and self.hover_region[1] == g["key"]
+            gs["hover"] = approach(gs["hover"], 0.06 if hov else 0.0, dt, 14)
+            gs["col"] = approach_c(gs["col"], hexc(PALETTE[g["led"]]["mid"]), dt, 7)
+            gs["ph"] += dt / 0.5
         lock_age = now - self.lock_t if self.lock_t and now >= self.lock_t else 99
         if self.any_loading:
             b = self.rev_bucket
@@ -427,8 +549,49 @@ class Widget:
                 "unhealthy": ("CRASHED", hexc("#FF7A7E"), hexc("#FF7A7E"))}.get(
             s["server"], ("…", hexc("#FFC94D"), hexc("#FFC94D")))
 
+    def ghead_width(self, cr, g, opened):
+        w = 10 + 9 + 7 + self.text.width(cr, g["title"], 11, "bold")
+        if g["count"]:
+            w += 7 + self.text.width(cr, g["count"], 10, "semibold")
+        if not opened:
+            n = min(8, len(g["all"])) if g["kind"] != "sillytavern" else 0
+            if n:
+                w += 8 + n * 7 - 2
+            if g["act_text"]:
+                w += 7 + self.text.width(cr, g["act_text"], 10, "bold")
+        return w + 11
+
     def layout(self, cr):
         """Positions inside the pill (origin = pill top-left). Returns (pill_w, items)."""
+        if self.groups is not None:
+            items, x, exp = [], 6, self.expanded()
+            for gi, g in enumerate(self.groups):
+                if gi:
+                    x += 5
+                x0, at = x, len(items)
+                op = (self.gstate.get(g["key"]) or {}).get("open", 1.0 if g["key"] == exp else 0.0)
+                eh = op * op * (3 - 2 * op)
+                hw = lerp(self.ghead_width(cr, g, False), self.ghead_width(cr, g, True), eh)
+                items.append(("ghead", g["key"], x, hw)); x += hw
+                if op > 0.01:   # the drawer slides open / shut
+                    e = op * op * (3 - 2 * op)
+                    cx, full = x + 2, 4
+                    chips = []
+                    for m in g["visible"]:
+                        c = self.chips.get(m["id"])
+                        if c:
+                            w = c.width(self, cr)
+                            chips.append(("chip", c.id, cx + 1, w)); cx += w + 2; full += w + 2
+                    dw = full * e
+                    items.append(("clip", g["key"], x, dw))
+                    items.extend(chips)
+                    items.append(("unclip", None, x, 0))
+                    x += dw
+                items.insert(at, ("gspan", g["key"], x0, x - x0))   # the segment's capsule, drawn first
+            items.append(("div", None, x + 4, 1)); x += 9
+            items.append(("power", None, x, 30)); x += 30
+            items.append(("collapse", None, x + 1, 24)); x += 25
+            return x + 5, items
         items, x = [], 6
         badge, bcol, badge_col = self.brand()
         bw = 10 + self.text.width(cr, self.label(), 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
@@ -504,6 +667,15 @@ class Widget:
                 cr.set_source_rgba(1, 1, 1, 0.12); cr.rectangle(x, y0 + 8, 1, 24); cr.fill()
             elif kind == "svclabel":
                 self.text.draw(cr, cid, x, cy, 10.5, "bold", (1, 1, 1, 0.45))
+            elif kind == "clip":
+                cr.save(); cr.rectangle(x, y0, iw, 40); cr.clip()
+            elif kind == "unclip":
+                cr.restore()
+            elif kind == "gspan":
+                self.draw_gspan(cr, cid, x, y0 + 5, iw)
+            elif kind == "ghead":
+                self.draw_ghead(cr, cid, x, y0 + 5, iw, now)
+                self.regions.append(("ghead", cid, x, y0 + 5, iw, 30))
             elif kind == "chip":
                 self.draw_chip(cr, self.chips[cid], x, y0 + 5, iw, now)
                 self.regions.append(("chip", cid, x, y0 + 5, iw, 30))
@@ -523,6 +695,75 @@ class Widget:
             cr.restore()
         cr.pop_group_to_source()
         cr.paint_with_alpha(self.pill_alpha)
+
+    def draw_gspan(self, cr, key, x, y, w):
+        """A segment's capsule: quiet when folded; when open, a drawer edged in the server's colour."""
+        import cairo
+        gs = self.gstate.get(key) or {"open": 0.0, "col": (1, 1, 1, 1)}
+        op, col, h = gs["open"], gs["col"], 30
+        rounded(cr, x, y, w, h, 15)
+        g = cairo.LinearGradient(0, y, 0, y + h)
+        g.add_color_stop_rgba(0, 1, 1, 1, 0.045 + 0.03 * op)
+        g.add_color_stop_rgba(1, 1, 1, 1, 0.02 + 0.015 * op)
+        cr.set_source(g); cr.fill()
+        if op > 0.02:
+            rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 14.5)
+            lg = cairo.LinearGradient(x, 0, x + w, 0)
+            lg.add_color_stop_rgba(0, col[0], col[1], col[2], 0.55 * op)
+            lg.add_color_stop_rgba(min(1.0, 160.0 / max(w, 1)), col[0], col[1], col[2], 0.22 * op)
+            lg.add_color_stop_rgba(1, col[0], col[1], col[2], 0.12 * op)
+            cr.set_source(lg); cr.set_line_width(1); cr.stroke()
+
+    def draw_ghead(self, cr, key, x, y, w, now):
+        """One server's segment: status orb, name, in-memory/installed count, a dot per model (when folded)."""
+        import cairo
+        g = next(x_ for x_ in self.groups if x_["key"] == key)
+        gs = self.gstate.get(key) or {"open": 0.0, "hover": 0.0, "col": hexc(PALETTE[g["led"]]["mid"]), "ph": 0.0}
+        h, op, col = 30, gs["open"], gs["col"]
+        cr.save(); cr.rectangle(x, y, w, h); cr.clip()
+        if gs["hover"] > 0.002:
+            rounded(cr, x, y, w, h, 15); cr.set_source_rgba(1, 1, 1, gs["hover"]); cr.fill()
+        # status orb with halo (pulses while loading)
+        ox, oy = x + 10 + 4.5, y + h / 2
+        p = PALETTE[g["led"]]
+        k = 0.5 + 0.5 * math.sin(gs["ph"] * math.pi) if g["led"] == "loading" else 1.0
+        glow = {"live": 0.55, "loading": 0.6, "idle": 0.35, "dead": 0.25}.get(g["led"], 0.0) * k
+        if glow > 0.01:
+            rg = cairo.RadialGradient(ox, oy, 0, ox, oy, 11)
+            rg.add_color_stop_rgba(0, col[0], col[1], col[2], glow)
+            rg.add_color_stop_rgba(1, col[0], col[1], col[2], 0)
+            cr.set_source(rg); cr.arc(ox, oy, 11, 0, 2 * math.pi); cr.fill()
+        orb = cairo.RadialGradient(ox - 1.4, oy - 1.6, 0.3, ox, oy, 4.6)
+        hi, lo = hexc(p["hi"]), hexc(p["lo"])
+        orb.add_color_stop_rgba(0, hi[0], hi[1], hi[2], 0.4 + 0.6 * k)
+        orb.add_color_stop_rgba(0.55, col[0], col[1], col[2], 0.4 + 0.6 * k)
+        orb.add_color_stop_rgba(1, lo[0], lo[1], lo[2], 1)
+        cr.set_source(orb); cr.arc(ox, oy, 4.5, 0, 2 * math.pi); cr.fill()
+        # name + count
+        tx = x + 10 + 9 + 7
+        self.text.draw(cr, g["title"], tx, oy, 11, "bold", (1, 1, 1, 0.92 if g["up"] else 0.5))
+        tx += self.text.width(cr, g["title"], 11, "bold")
+        if g["count"]:
+            tx += 7
+            cc = hexc(g["count_col"])
+            self.text.draw(cr, g["count"], tx, oy, 10, "semibold", (cc[0], cc[1], cc[2], 0.9))
+            tx += self.text.width(cr, g["count"], 10, "semibold")
+        # folded: one dot per model, then what it's doing
+        if op < 0.98:
+            fa = 1 - op
+            n = min(8, len(g["all"])) if g["kind"] != "sillytavern" else 0
+            if n:
+                tx += 8
+                for m in g["all"][:n]:
+                    dc = hexc(PALETTE.get(m["state"], PALETTE["unknown"])["mid"])
+                    a = 0.95 if m["state"] in ("live", "loading") else 0.55
+                    cr.set_source_rgba(dc[0], dc[1], dc[2], a * fa); cr.arc(tx + 2.5, oy, 2.5, 0, 2 * math.pi); cr.fill()
+                    tx += 7
+                tx -= 2
+            if g["act_text"]:
+                tx += 7
+                self.text.draw(cr, g["act_text"], tx, oy, 10, "bold", (MINT[0], MINT[1], MINT[2], 0.95 * fa))
+        cr.restore()
 
     def draw_chip(self, cr, c, x, y, w, now):
         import cairo
@@ -895,7 +1136,7 @@ class Shell:
         r = self.w.hit(ev.x, ev.y)
         self.w.hover_region = r
         self.w.set_hover(r[1] if r and r[0] == "chip" else None, time.time())
-        cursor = "pointer" if r and r[0] in ("chip", "power", "collapse", "tab") else "default"
+        cursor = "pointer" if r and r[0] in ("chip", "power", "collapse", "tab", "ghead") else "default"
         gw = self.win.get_window()
         if gw is not None:
             gw.set_cursor(self.Gdk.Cursor.new_from_name(self.win.get_display(), cursor))
@@ -925,6 +1166,8 @@ class Shell:
         elif kind == "chip":
             self.chip_click(r, ev)
         elif self.w.mode == "pill" and not self.slide:
+            # a server's name: a click opens / folds it, a drag moves the pill
+            self.press_group = r[1] if kind == "ghead" else None
             # drag by moving the window ourselves: window managers often refuse begin_move_drag for DOCK windows
             if self.pos is None:
                 self.pos = tuple(self.win.get_position())
@@ -936,6 +1179,9 @@ class Shell:
             if self.dragging and self.pos is not None:
                 self.w.cfg["x"], self.w.cfg["y"] = self.pos
                 self.w.save()
+            elif getattr(self, "press_group", None):
+                self.w.toggle_group(self.press_group)
+            self.press_group = None
             self.drag = None
             self.dragging = False
             return True
@@ -980,7 +1226,10 @@ class Shell:
         if cid.startswith("<"):
             return self.power_menu(ev, r)
         if cid.startswith("svc:"):
-            return self.svc_menu(int(cid[4:]), ev, r)
+            parts = cid.split(":", 2)
+            if len(parts) < 3 or parts[2] in ("@", "+more"):
+                return self.svc_menu(int(parts[1]), ev, r)
+            return self.svc_model_menu(int(parts[1]), parts[2], ev, r)
         c = w.chips.get(cid)
         if not c or w.last is None:
             if c:
@@ -1059,6 +1308,39 @@ class Shell:
                 self._item(menu, f"<span foreground='#999999'>…and {len(models) - 25} more</span>", sensitive=False)
             if not models:
                 self._item(menu, "<span foreground='#999999'>No models found</span>", sensitive=False)
+        self._popup(menu, ev, r)
+
+    def svc_model_menu(self, i, mid, ev, r):
+        svcs = (self.w.last or {}).get("services") or []
+        if i >= len(svcs):
+            return
+        v, esc = svcs[i], html.escape
+        m = next((x for x in v.get("models") or [] if x["id"] == mid), None)
+        if not m:
+            return self.svc_menu(i, ev, r)
+        p = PALETTE.get(m["state"], PALETTE["unknown"])
+        menu = self._menu()
+        self._item(menu, f"<b>{esc(m.get('name') or mid)}</b>\n<span size='small' weight='bold' foreground='{p['mid']}'>"
+                         f"{esc(v.get('name', ''))}   ·   {p['label']}</span>", header=True)
+        self._sep(menu)
+        if not v.get("up"):
+            self._item(menu, f"<span foreground='#999999'>{esc(v.get('name', ''))} isn't running</span>", sensitive=False)
+        elif m["state"] == "live":
+            txt = "Free VRAM (unload models)" if v.get("kind") == "comfyui" else "Unload"
+            if v.get("can_unload"):
+                self._item(menu, f"<span foreground='#FF8A8E'>{txt}</span>", lambda: self.svc_action(i, "unload"))
+        elif m["state"] == "loading":
+            self._item(menu, "<span foreground='#6FB8FF'>Loading…</span>", sensitive=False)
+        elif v.get("kind") == "comfyui":
+            self._item(menu, "<span foreground='#999999'>ComfyUI loads it when a workflow uses it</span>", sensitive=False)
+        elif v.get("can_load") and not v.get("loading"):
+            cur = next((x for x in v.get("models") or [] if x["state"] == "live"), None)
+            sub = f"\n<span size='small' foreground='#888888'>Unloads {esc(cur.get('short') or cur['id'])}</span>" if cur else ""
+            self._item(menu, f"<span foreground='#6FB8FF'>Load</span>{sub}", lambda: self.svc_action(i, "load", mid))
+        elif v.get("message"):
+            self._item(menu, f"<span foreground='#FFC94D'>{esc(v['message'])}</span>", sensitive=False)
+        self._sep(menu)
+        self._item(menu, "All models…", lambda: self.svc_menu(i, ev, r))
         self._popup(menu, ev, r)
 
     def svc_action(self, i, op, model=None):
@@ -1288,15 +1570,25 @@ def render_test(path):
            "state": "dead", "progress": None, "size_gb": 3.4, "fits": True}]
     frames.append(frame("llama.cpp (router mode: several models live at once)",
                         dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
-    svcs = [{"kind": "a1111", "name": "A1111", "up": True, "state": "live", "current": "sdxl-base.safetensors [abc]",
-             "loading": None, "models": [{"id": "sdxl-base.safetensors [abc]", "short": "sdxl-base", "state": "live"}],
-             "activity": {"phase": "generating", "progress": 0.45}, "info": ""},
+    sd = [{"id": f"{n}.safetensors", "name": n, "short": n.split("_")[0], "state": st} for n, st in
+          (("sdxl-base", "live"), ("dreamshaper_8", "dead"), ("juggernautXL", "dead"), ("realvis_v5", "dead"))]
+    svcs = [{"kind": "a1111", "name": "A1111", "up": True, "state": "live", "current": sd[0]["id"], "loading": None,
+             "models": sd, "activity": {"phase": "generating", "progress": 0.45}, "info": ""},
             {"kind": "comfyui", "name": "ComfyUI", "up": True, "state": "dead", "current": None, "loading": None,
-             "models": [{"id": "flux-dev.safetensors", "short": "flux-dev", "state": "dead"}], "activity": {"phase": "idle"}, "info": ""},
+             "models": [{"id": "flux-dev.safetensors", "name": "flux-dev", "short": "flux-dev", "state": "dead"},
+                        {"id": "sd3.5-large.safetensors", "name": "sd3.5-large", "short": "sd3.5-large", "state": "dead"}],
+             "activity": {"phase": "idle"}, "info": "VRAM 1.2 / 24 GB used"},
             {"kind": "sillytavern", "name": "SillyTavern", "up": True, "state": "live", "current": None, "loading": None,
+             "models": [], "activity": {"phase": "idle"}, "info": ""},
+            {"kind": "a1111", "name": "Forge", "up": False, "state": "unknown", "current": None, "loading": None,
              "models": [], "activity": {"phase": "idle"}, "info": ""}]
-    w.order = None
-    frames.append(frame("A1111 / ComfyUI / SillyTavern sections", dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False, services=svcs), t_extra=0.4))
+    multi = dict(status(lc, current="Qwen3-8B-Q4_K_M", activity={"phase": "writing", "tps": 31}), engine="llama.cpp", single=False, services=svcs)
+    for exp, lab in (("main", "several servers: llama.cpp open, the others folded (orb, in memory/installed, a dot per model)"),
+                     ("svc:0", "A1111 open: its checkpoints; llama.cpp folded but still says it's writing"),
+                     (None, "everything folded: the whole setup at a glance")):
+        w.cfg["expanded"] = exp; w.order = None; w.gstate = {}
+        frames.append(frame(lab, multi, t_extra=0.6))
+    w.cfg["expanded"] = "main"; w.groups = None
     w.name = "RTX"; w.order = None
     frames.append(frame("several servers (1,2): each gets its own pill, named", dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
     w.name = ""; w.order = None

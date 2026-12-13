@@ -64,7 +64,17 @@ curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/
 
 The installer finds **every** model server address in Hermes's settings (main model, custom providers, fallbacks, ...), checks which ones already answer, and shows a numbered list. Then it installs and starts the widget.
 
-**Stable Diffusion, ComfyUI, SillyTavern:** the Step 1 installer asks *"Do you also run any of these on this computer: A1111 / Forge, ComfyUI or SillyTavern?"*. Say yes and it sets each up in turn (address, models folder). Each gets its own section on the pill: A1111 shows the checkpoint in memory (click to load another or unload; start A1111 with `--api`), ComfyUI shows the last-used checkpoint and VRAM (click to free VRAM), SillyTavern shows running or not. Already installed? Just run the Step 1 line again.
+**Stable Diffusion, ComfyUI, SillyTavern:** the Step 1 installer asks *"Do you also run any of these on this computer: A1111 / Forge, ComfyUI or SillyTavern?"*. Say yes and it sets each up in turn (port, models folder). Already installed? Just run the Step 1 line again.
+
+With more than one server, the pill turns into **one segment per server**:
+
+![One segment per server](docs/servers.png)
+
+- **The light** next to each name: 🟢 a model is in memory · 🔵 loading · 🟡 running, nothing loaded · 🔴 offline.
+- **The count** is models in memory / models installed (`1/4`). "no models" in red means its folder is empty.
+- **The dots** are one per model, green in memory, red not. A busy server also shows `45%` or `31 t/s`.
+- **Click a server's name** to slide it open and see its models. Click again to fold it. Drag the name to move the pill.
+- **Click a model** to load or unload it (A1111 needs `--api`). For ComfyUI you can free VRAM; it loads models itself when a workflow runs.
 
 **Updating:** when a new version is out, a green dot appears on the pill's power button. Open the power menu and click **Update available**: the widget updates itself from GitHub and restarts, keeping your settings. Nothing updates until you click it.
 
