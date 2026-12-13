@@ -8,6 +8,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash
 #   (add  -s -- --llamacpp  or  -s -- --mlx  to skip the question)
+# Update the server files only (keeps all settings, no questions):
+#   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash -s -- --update
 # Uninstall (puts back the service it replaced, if any):
 #   curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main/server/install.sh | bash -s -- --uninstall
 #
@@ -49,10 +51,11 @@ find_llama() {
   return 1
 }
 
-ENGINE=""; UNINSTALL=n
+ENGINE=""; UNINSTALL=n; UPDATE=n
 for a in "$@"; do
   case "$a" in
     --uninstall) UNINSTALL=y ;;
+    --update) UPDATE=y ;;
     --llamacpp|--llama.cpp|--llama) ENGINE=llamacpp ;;
     --mlx) ENGINE=mlx ;;
   esac
@@ -90,6 +93,35 @@ if [ "$UNINSTALL" = y ]; then
   fi
   rm -rf "$HM"
   say "MSMS server part removed."
+  exit 0
+fi
+
+# ======================= update: new server files only, no questions =======================
+# Keeps every setting (launch agents / services, address, ports, models): only the helper and the MLX
+# wrapper are replaced, then restarted. The model server restarts only if its wrapper changed.
+if [ "$UPDATE" = y ]; then
+  [ -f "$HM/status_server.py" ] || die "MSMS isn't installed on this computer yet. Run the installer without --update first."
+  say "  Updating MSMS server files in $HM ..."
+  fetch() { curl -fsSL "$RAW/server/$1" -o "$HM/$1.new" || { rm -f "$HM/$1.new"; die "Couldn't download $1."; }; }
+  fetch status_server.py
+  NEWSRV=n
+  if [ -f "$HM/mlx_server_wrapped.py" ]; then
+    fetch mlx_server_wrapped.py
+    cmp -s "$HM/mlx_server_wrapped.py.new" "$HM/mlx_server_wrapped.py" || NEWSRV=y
+    mv "$HM/mlx_server_wrapped.py.new" "$HM/mlx_server_wrapped.py"
+  fi
+  mv "$HM/status_server.py.new" "$HM/status_server.py"
+  if [ "$OS" = Darwin ]; then
+    launchctl kickstart -k "$DOMAIN/$HELPER_LABEL" 2>/dev/null || say "  \033[33mThe helper isn't loaded; start it with: launchctl bootstrap $DOMAIN $LA/$HELPER_LABEL.plist\033[0m"
+    [ "$NEWSRV" = y ] && launchctl kickstart -k "$DOMAIN/io.hmms.mlxserver" 2>/dev/null || true
+  elif has_systemd_user && [ -f "$SU/$HELPER_UNIT" ]; then
+    systemctl --user restart "$HELPER_UNIT"
+    [ "$NEWSRV" = y ] && systemctl --user restart hmms-mlx.service 2>/dev/null || true
+  elif [ -x "$HM/start.sh" ]; then
+    "$HM/start.sh"
+  fi
+  say "  \033[32mMSMS server part updated to v$(curl -fsSL "$RAW/VERSION" 2>/dev/null || echo latest).\033[0m"
+  [ "$NEWSRV" = y ] && say "  The MLX server restarted to use the new wrapper (load your model again)."
   exit 0
 fi
 

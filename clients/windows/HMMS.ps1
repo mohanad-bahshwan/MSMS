@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.10.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.10.1"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -323,8 +323,10 @@ function New-Chip($m) {
     # clips: a glow squeezed into the LED's 14 px box got cut into a hard-edged frame, most visible in green.
     $halo = New-Object System.Windows.Shapes.Ellipse
     $halo.IsHitTestVisible = $false; $halo.Opacity = 0
-    $halo.Width = 34; $halo.Height = 34
-    [System.Windows.Controls.Canvas]::SetLeft($halo, -10); [System.Windows.Controls.Canvas]::SetTop($halo, -10)
+    # 28 px = the LED's 14 + 7 on each side: exactly the pill's own frame (padding 5 + margin 2), the same for
+    # every pill, green or red, so no row or drawer edge can cut the glow off
+    $halo.Width = 28; $halo.Height = 28
+    [System.Windows.Controls.Canvas]::SetLeft($halo, -7); [System.Windows.Controls.Canvas]::SetTop($halo, -7)
     $hg = New-Object System.Windows.Media.RadialGradientBrush
     $h0 = [System.Windows.Media.GradientStop]::new((C $p.glow), 0.12)
     $h1 = [System.Windows.Media.GradientStop]::new((C ("#00" + $p.glow.TrimStart("#"))), 1)
@@ -504,10 +506,10 @@ function Lock-In($chip) {
     $Pill.BorderBrush.GradientStops[0].BeginAnimation([System.Windows.Media.GradientStop]::ColorProperty,
         (Key-Colors @(@(0, "#CC7CFFA4"), @(1100, "#997CFFA4"), @(1700, "#40FFFFFF"))))
     foreach ($scaleProp in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
-        $chip.haloScale.BeginAnimation($scaleProp, (Key-Doubles @(@(0, 1.0), @(150, 1.45), @(700, 1.0))))
+        $chip.haloScale.BeginAnimation($scaleProp, (Key-Doubles @(@(0, 1.0), @(150, 1.0), @(700, 1.0))))
     }
     $chip.fx.BeginAnimation([System.Windows.UIElement]::OpacityProperty,
-        (Key-Doubles @(@(0, 0.9), @(700, $LIVE_GLOW))))
+        (Key-Doubles @(@(0, 1.0), @(700, $LIVE_GLOW))))   # burst by brightness, not size: stays inside the frame
 }
 
 function Set-BarColor($chip, $hex) {
@@ -1012,29 +1014,37 @@ function Render-Groups($s) {
 # ---------- memory gauge ----------
 # One bar per memory pool (RAM / unified memory, and the GPU), split into what's using it: System (the OS, browser,
 # everything that isn't AI), each model's weights and its context (striped), caches, A1111 / ComfyUI / SillyTavern.
-$MEM_COL = @{ system = "#8B93A1"; runtime = "#5B6675"; cache = "#4F7CAC"; a1111 = "#FF8A3D"; comfyui = "#BF5AF2"; sillytavern = "#FF4F7B" }
-$MODEL_HUES = @("#30D158", "#64D2FF", "#FFD60A", "#2DD4BF", "#A3E635", "#5E9BFF")
+# one colour and one word per kind of memory (the word sits inside its piece of the bar)
+$MEM_COL = @{ system = "#8B93A1"; weights = "#FF9F0A"; context = "#0A84FF"; cache = "#BF5AF2"; runtime = "#2DD4BF"; a1111 = "#FFD60A"; comfyui = "#FF375F"; sillytavern = "#30D158" }
+$MEM_WORD = @{ system = "SYSTEM"; weights = "MODEL"; context = "CONTEXT"; cache = "CACHE"; runtime = "ENGINE"; a1111 = "IMAGES"; comfyui = "COMFYUI"; sillytavern = "TAVERN"; free = "FREE" }
 $GB = [double]1073741824
 $script:memUi = @{}; $script:memOrder = ""
 function Mem-Pools {
     if (-not $script:cfg.memory -or -not $script:last -or -not $script:last.memory) { return @() }
     return @(@($script:last.memory.pools) | Where-Object { $_ -and $_.total -gt 0 })
 }
-function Mem-Color($b) {
-    $key = [string]$b.key
+function Mem-Kind($b) {
     if ($b.kind -eq "service") {
-        try { $k = @($script:last.services)[[int]$key.Substring(2)].kind; if ($MEM_COL[$k]) { return $MEM_COL[$k] } } catch {}
-        return "#FF8A3D"
+        try { return [string]@($script:last.services)[[int]([string]$b.key).Substring(2)].kind } catch { return "a1111" }
     }
-    if ($key.Length -gt 2 -and @("w:", "c:", "r:") -contains $key.Substring(0, 2)) {
-        $mid = $key.Substring(2)
-        $ids = @($script:last.models | ForEach-Object { $_.id })
-        $i = [array]::IndexOf($ids, $mid)
-        if ($i -lt 0) { $i = 0; foreach ($ch in $mid.ToCharArray()) { $i += [int]$ch } }
-        return $MODEL_HUES[$i % $MODEL_HUES.Count]
-    }
-    $c = $MEM_COL[[string]$b.kind]; if ($c) { return $c }
+    return [string]$b.kind
+}
+function Mem-Color($b) {
+    $c = $MEM_COL[(Mem-Kind $b)]; if ($c) { return $c }
     return "#8B93A1"
+}
+function Mem-Word($b) { return [string]$MEM_WORD[(Mem-Kind $b)] }
+function New-MemWord($word, $fg) {
+    # the word inside a piece of the bar: shown only when it fits, so text never resizes anything
+    $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $word; $t.FontFamily = $FONT; $t.FontSize = 8.5; $t.FontWeight = "Bold"
+    $t.Foreground = B $fg; $t.HorizontalAlignment = "Center"; $t.VerticalAlignment = "Center"; $t.IsHitTestVisible = $false
+    $t.TextWrapping = "NoWrap"; $t.Visibility = "Hidden"
+    $t.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+    return $t
+}
+function Fit-MemWord($grid, $t) {
+    if ($t -eq $null) { return }
+    if ($grid.ActualWidth -ge $t.DesiredSize.Width + 8) { $t.Visibility = "Visible" } else { $t.Visibility = "Hidden" }
 }
 function Mem-Label($p) {
     $n = [string]$p.name
@@ -1054,7 +1064,7 @@ function Show-MemInfo($poolId, $key) {
     if ($script:toastUntil -ne [DateTime]::MinValue) { return }
     $p = @(Mem-Pools | Where-Object { $_.id -eq $poolId }) | Select-Object -First 1
     if (-not $p) { return }
-    if ($key -eq "<free>") { $b = [pscustomobject]@{ name = "Free"; bytes = [Math]::Max(0, $p.total - $p.used); note = "room left for models, context and everything else" } }
+    if ($key -eq "<free>") { $b = [pscustomobject]@{ name = "Free"; bytes = [Math]::Max(0, $p.total - $p.used); note = "room left for models and context" } }
     else { $b = @($p.buckets | Where-Object { $_.key -eq $key }) | Select-Object -First 1 }
     if (-not $b) { return }
     $script:hoverId = "mem"; $script:hoverInfo = $true
@@ -1071,8 +1081,8 @@ function Hide-MemInfo($poolId) {
     if ($ui) { foreach ($k in $ui.segs.Keys) { Animate-Double $ui.segs[$k].grid ([System.Windows.UIElement]::OpacityProperty) 1 200 } }
 }
 function New-MemSeg($poolId, $b) {
-    $g = New-Object System.Windows.Controls.Grid; $g.Height = 8; $g.Width = 0; $g.Cursor = "Hand"
-    $g.Tag = @{ pool = $poolId; key = [string]$b.key }
+    $g = New-Object System.Windows.Controls.Grid; $g.Height = 14; $g.Width = 0; $g.Cursor = "Hand"; $g.ClipToBounds = $true
+    $g.Tag = @{ pool = $poolId; key = [string]$b.key; word = $null }
     $r = New-Object System.Windows.Shapes.Rectangle
     $lg = New-Object System.Windows.Media.LinearGradientBrush; $lg.StartPoint = "0,0"; $lg.EndPoint = "0,1"
     $t0 = [System.Windows.Media.GradientStop]::new((Shade (Mem-Color $b) 1.18), 0)
@@ -1098,6 +1108,14 @@ function New-MemSeg($poolId, $b) {
         $s2 = New-Object System.Windows.Shapes.Rectangle; $s2.Fill = $sb; $s2.Margin = "0,0,1,0"; $s2.IsHitTestVisible = $false
         $g.Children.Add($s2) | Out-Null
     }
+    $wd = Mem-Word $b
+    if ($wd) {
+        $hx = (Mem-Color $b).TrimStart("#"); $rr = [Convert]::ToInt32($hx.Substring(0, 2), 16); $gg = [Convert]::ToInt32($hx.Substring(2, 2), 16); $bb = [Convert]::ToInt32($hx.Substring(4, 2), 16)
+        $fg = "#F2FFFFFF"; if ((0.299 * $rr + 0.587 * $gg + 0.114 * $bb) / 255 -gt 0.62) { $fg = "#D9141418" }
+        $lw = New-MemWord $wd $fg; $lw.Margin = "0,0,1,0"
+        $g.Children.Add($lw) | Out-Null; $g.Tag.word = $lw
+        $g.Add_SizeChanged({ param($sn, $e) Fit-MemWord $sn $sn.Tag.word })
+    }
     $g.Add_MouseEnter({ param($sn, $e) Show-MemInfo $sn.Tag.pool $sn.Tag.key })
     $g.Add_MouseLeave({ param($sn, $e) Hide-MemInfo $sn.Tag.pool })
     return @{ grid = $g; stops = @($t0, $t1); kind = [string]$b.kind }
@@ -1113,10 +1131,10 @@ function New-MemRow($p) {
     $lab.FontFamily = $FONT; $lab.FontSize = 9; $lab.FontWeight = "Bold"; $lab.Foreground = B "#6BFFFFFF"
     $lab.VerticalAlignment = "Center"; $lab.MinWidth = 44; $lab.Margin = "0,0,10,0"
     $track = New-Object System.Windows.Controls.Border
-    $track.Height = 8; $track.CornerRadius = 4; $track.Background = B "#12FFFFFF"; $track.VerticalAlignment = "Center"
+    $track.Height = 14; $track.CornerRadius = 7; $track.Background = B "#12FFFFFF"; $track.VerticalAlignment = "Center"
     $track.BorderThickness = 1; $track.BorderBrush = B "#14FFFFFF"; $track.Cursor = "Hand"
     $canvas = New-Object System.Windows.Controls.StackPanel; $canvas.Orientation = "Horizontal"; $canvas.Margin = "-1"
-    $clip = New-Object System.Windows.Media.RectangleGeometry; $clip.RadiusX = 4; $clip.RadiusY = 4
+    $clip = New-Object System.Windows.Media.RectangleGeometry; $clip.RadiusX = 7; $clip.RadiusY = 7
     $canvas.Clip = $clip
     $track.Child = $canvas
     $txt = New-Object System.Windows.Controls.TextBlock
@@ -1163,7 +1181,7 @@ function Render-Memory {
         } elseif ($frac -le 0.9) { $ui.warn = $false }
         $bw = $ui.track.ActualWidth - 2
         if ($bw -le 0) { $bw = 220 }
-        $ui.clip.Rect = [System.Windows.Rect]::new(0, 0, $bw, 8)
+        $ui.clip.Rect = [System.Windows.Rect]::new(0, 0, $bw, 14)
         $keys = @($p.buckets | ForEach-Object { [string]$_.key })
         foreach ($k in @($ui.segs.Keys)) {          # pieces that went away
             if ($keys -notcontains $k) { $ui.bar.Children.Remove($ui.segs[$k].grid); $ui.segs.Remove($k) }
@@ -1184,7 +1202,10 @@ function Render-Memory {
         }
         # the rest of the bar is free memory (hover it too)
         if (-not $ui.free) {
-            $f = New-Object System.Windows.Shapes.Rectangle; $f.Height = 8; $f.Fill = B "#01FFFFFF"; $f.Tag = @{ pool = $p.id }
+            $f = New-Object System.Windows.Controls.Grid; $f.Height = 14; $f.Background = B "#01FFFFFF"; $f.ClipToBounds = $true
+            $fw = New-MemWord $MEM_WORD["free"] "#59FFFFFF"; $f.Children.Add($fw) | Out-Null
+            $f.Tag = @{ pool = $p.id; word = $fw }
+            $f.Add_SizeChanged({ param($sn, $e) Fit-MemWord $sn $sn.Tag.word })
             $f.Add_MouseEnter({ param($sn, $e) Show-MemInfo $sn.Tag.pool "<free>" })
             $f.Add_MouseLeave({ param($sn, $e) Hide-MemInfo $sn.Tag.pool })
             $ui.free = $f
@@ -1211,7 +1232,7 @@ function Open-MemMenu($poolId, $anchor) {
     $box.Children.Add($h) | Out-Null
     New-MenuSep $box
     $rows = @($p.buckets | Sort-Object { - [double]$_.bytes })
-    $rows += [pscustomobject]@{ key = "<free>"; kind = "free"; name = "Free"; bytes = [Math]::Max(0, $p.total - $p.used); note = "room left for models, context and everything else" }
+    $rows += [pscustomobject]@{ key = "<free>"; kind = "free"; name = "Free"; bytes = [Math]::Max(0, $p.total - $p.used); note = "room left for models and context" }
     foreach ($b in $rows) {
         $g = New-Object System.Windows.Controls.Grid; $g.Margin = "12,3,14,3"
         foreach ($w in @("16", "*", "Auto", "38")) {
@@ -1225,7 +1246,7 @@ function Open-MemMenu($poolId, $anchor) {
         $nm.Children.Add($a) | Out-Null
         if ($b.note) {
             $n2 = New-Object System.Windows.Controls.TextBlock; $n2.Text = $b.note; $n2.FontFamily = $FONT; $n2.FontSize = 10; $n2.Foreground = B "#80FFFFFF"
-            $n2.TextWrapping = "Wrap"; $n2.MaxWidth = 260
+            $n2.TextWrapping = "NoWrap"; $n2.TextTrimming = "CharacterEllipsis"; $n2.MaxWidth = 260; $n2.ToolTip = $b.note   # one line: info text never resizes the widget
             $nm.Children.Add($n2) | Out-Null
         }
         $gb = New-Object System.Windows.Controls.TextBlock; $gb.Text = "$('{0:N1}' -f ($b.bytes / $GB)) GB"; $gb.FontFamily = $FONT; $gb.FontSize = 12; $gb.Foreground = B "#D9FFFFFF"; $gb.HorizontalAlignment = "Right"
