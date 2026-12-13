@@ -60,20 +60,28 @@ Write-Host ""
 $hermesHome = @($env:HERMES_HOME, (Join-Path $env:LOCALAPPDATA "hermes"), (Join-Path $env:APPDATA "hermes"), (Join-Path $HOME ".hermes")) |
     Where-Object { $_ -and (Test-Path (Join-Path $_ "config.yaml")) } | Select-Object -First 1
 $hermesFound = [bool]$hermesHome -or [bool](Get-Command hermes -ErrorAction SilentlyContinue)
-$guess = $null
+$guess = $null; $source = ""
 if ($hermesHome) {
     Write-Host "  Found Hermes settings in $hermesHome"
     $m = Select-String -Path (Join-Path $hermesHome "config.yaml") -Pattern 'base_url:\s*["'']?(https?://[^/\s"'':]+)' | Select-Object -First 1
-    if ($m) { $guess = $m.Matches[0].Groups[1].Value + ":8090"; Write-Host "  Hermes uses the MLX server at $($m.Matches[0].Groups[1].Value)" }
+    if ($m) { $guess = $m.Matches[0].Groups[1].Value + ":8090"; $source = "from your Hermes settings"; Write-Host "  Hermes uses the MLX server at $($m.Matches[0].Groups[1].Value)" }
 }
-if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json; if ($old.server) { $guess = $old.server } } catch {} }
+if (Test-Path $cfgPath) { try { $old = Get-Content $cfgPath -Raw | ConvertFrom-Json; if ($old.server) { $guess = $old.server; $source = "from your last install" } } catch {} }
 
 # ---- the HMMS helper on the Mac: ask, then check it answers ----
 Write-Host ""
-Write-Host "  Enter the address of your Mac's HMMS helper (the Mac running MLX, port 8090)."
+Write-Host "  HMMS talks to a small helper on your Mac (the Mac running MLX), on port 8090."
 while ($true) {
-    $in = Ask "  HMMS helper address" $guess
-    if (-not $in) { continue }
+    $in = $null
+    if ($guess) {
+        Write-Host "  Suggested helper address ($source):"
+        Write-Host "    $guess" -ForegroundColor White
+        if (YesNo "  Use this address?" $true) { $in = $guess }
+    }
+    if (-not $in) {
+        $in = Read-Host "  Type your Mac's helper address (for example: http://my-mac.local:8090)"
+        if ([string]::IsNullOrWhiteSpace($in)) { continue }
+    }
     $server = Normalize $in
     try {
         $st = Invoke-RestMethod "$server/status" -TimeoutSec 6
@@ -83,8 +91,8 @@ while ($true) {
     } catch {
         Write-Host "  Can't reach $server/status ($($_.Exception.Message))" -ForegroundColor Yellow
         Write-Host "  Is the HMMS server part installed on the Mac? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-mac-running-mlx"
-        if (-not (YesNo "  Try another address?" $true)) { break }
-        $guess = $server
+        if (-not (YesNo "  Type a different address?" $true)) { break }
+        $guess = $null
     }
 }
 

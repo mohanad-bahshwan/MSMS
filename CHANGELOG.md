@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.1
+- Installers: the helper address prompt now shows the suggested address and asks "Use this address? (Y/n)", and only asks you to type one if you say no or none was found.
+
 ## 1.0.0
 First public release.
 - Mac server part: the MLX wrapper (load tracking and progress, a guard against models too big for the Mac, offload, reading % and tokens/s), the helper on :8090, and a one-line installer that takes over an existing MLX launch agent.

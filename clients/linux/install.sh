@@ -50,20 +50,20 @@ if ! have_deps; then
 fi
 
 # ---- find Hermes and the MLX server it uses ----
-GUESS=""; HERMES_FOUND=n
+GUESS=""; SOURCE=""; HERMES_FOUND=n
 for h in "${HERMES_HOME:-}" "$HOME/.hermes" "${XDG_CONFIG_HOME:-$HOME/.config}/hermes" "$HOME/.local/share/hermes"; do
   if [ -n "$h" ] && [ -f "$h/config.yaml" ]; then
     HERMES_FOUND=y
     say "  Found Hermes settings in $h"
     host=$(grep -Eo 'base_url:[[:space:]]*["'"'"']?https?://[^/[:space:]"'"'"':]+' "$h/config.yaml" | head -1 | grep -Eo 'https?://.*' || true)
-    if [ -n "$host" ]; then GUESS="$host:8090"; say "  Hermes uses the MLX server at $host"; fi
+    if [ -n "$host" ]; then GUESS="$host:8090"; SOURCE="from your Hermes settings"; say "  Hermes uses the MLX server at $host"; fi
     break
   fi
 done
 command -v hermes >/dev/null && HERMES_FOUND=y
 if [ -f "$CFG" ]; then
   OLD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("server") or "")' "$CFG" 2>/dev/null || true)
-  if [ -n "$OLD" ]; then GUESS="$OLD"; fi
+  if [ -n "$OLD" ]; then GUESS="$OLD"; SOURCE="from your last install"; fi
 fi
 
 normalize() {
@@ -75,10 +75,19 @@ normalize() {
 
 # ---- ask for the server and check it answers ----
 say ""
-say "  Enter the address of your Mac's HMMS helper (the Mac running MLX, port 8090)."
+say "  HMMS talks to a small helper on your Mac (the Mac running MLX), on port 8090."
 while true; do
-  IN=$(ask "  HMMS helper address" "$GUESS")
-  [ -z "$IN" ] && continue
+  IN=""
+  if [ -n "$GUESS" ]; then
+    say "  Suggested helper address ($SOURCE):"
+    say "    \033[1m$GUESS\033[0m"
+    if yesno "  Use this address?" y; then IN="$GUESS"; fi
+  fi
+  if [ -z "$IN" ]; then
+    printf '  Type your Mac'"'"'s helper address (for example: http://my-mac.local:8090): ' > "$TTY"
+    read -r IN < "$TTY" || IN=""
+    if [ -z "$IN" ]; then continue; fi
+  fi
   SERVER=$(normalize "$IN")
   if OUT=$(curl -fsS -m 6 "$SERVER/status" 2>/dev/null); then
     SUMMARY=$(printf '%s' "$OUT" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("MLX is "+d["server"]+", models: "+", ".join(m.get("short") or m["name"] for m in d["models"]))' 2>/dev/null || echo "connected")
@@ -87,8 +96,8 @@ while true; do
   fi
   say "  \033[33mCan't reach $SERVER/status\033[0m"
   say "  Is the HMMS server part installed on the Mac? See https://github.com/mohanad-bahshwan/HMMS#1-on-the-mac-running-mlx"
-  yesno "  Try another address?" y || break
-  GUESS="$SERVER"
+  yesno "  Type a different address?" y || break
+  GUESS=""
 done
 
 # ---- follow Hermes? ----

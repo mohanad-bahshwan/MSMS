@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/
 
 The installer:
 
-1. Reads Hermes's own config to find your Mac and suggests `http://<mac>:8090`. Press Enter to accept, or type another address.
+1. Reads Hermes's own config to find your Mac, shows the suggested helper address and asks **"Use this address? (Y/n)"**. Answer `n` to type a different one.
 2. Checks the helper answers and lists your models.
 3. Asks whether to **show the widget only while Hermes runs** (default yes), and whether Hermes's always-on **gateway** counts as "running" (default no, so only the Hermes CLI or app you open counts).
 4. Installs the widget, sets it to start at login, and starts it.
