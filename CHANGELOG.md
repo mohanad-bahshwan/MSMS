@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.6
+
+- **Revving is blue, ready is green.** While a model reads the prompt ("Reading 64%"), its text, sweep, progress line and the pill's glow are blue, not mint green. Green stays for ready / writing.
+
 ## 1.11.5
 
 - **Memory gauge: no red.** The used / total figure is always the same colour as the MEMORY label, and the bar no longer gets a red pulsing outline when nearly full.

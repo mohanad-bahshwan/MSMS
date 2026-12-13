@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.5"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.6"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -60,7 +60,7 @@ PALETTE = {
 }
 GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.55, "unknown": 0.0, "idle": 0.6}
 REV_MS = [720, 520, 360, 240, 150]          # rev-up pulse per fifth of the load: idle -> redline
-BLUE, MINT, GREEN, BLACK = hexc("#3FA0FF"), hexc("#6FF5C8"), hexc("#33FF77"), hexc("#000000")
+BLUE, MINT, GREEN, BLACK = hexc("#3FA0FF"), hexc("#7FC4FF"), hexc("#33FF77"), hexc("#000000")   # MINT: revving (reading %) is blue
 DOT = "  ·  "
 # memory gauge: one colour and one word per kind of memory (the word sits inside its piece of the bar)
 MEM_COL = {"system": "#8B93A1", "weights": "#FF9F0A", "context": "#0A84FF", "cache": "#BF5AF2", "runtime": "#2DD4BF",
@@ -594,7 +594,7 @@ class Widget:
             border = hexc("#CC7CFFA4") if lock_age < 1.1 else lerp_c(hexc("#CC7CFFA4"), hexc("#40FFFFFF"), (lock_age - 1.1) / 0.6)
         elif self.any_reading:   # [ACTIVITY]
             self.pill_phase += dt / (2 * 0.9)
-            col, self.pill_a, spread, offy, border = MINT, pulse(self.pill_phase, 0.75, 0.2), 22, 0, hexc("#996FF5C8")
+            col, self.pill_a, spread, offy, border = MINT, pulse(self.pill_phase, 0.75, 0.2), 22, 0, hexc("#993FA0FF")
         else:
             col, spread, offy, border = BLACK, 22, 4, hexc("#40FFFFFF")
             self.pill_a = approach(self.pill_a, 0.55, dt, 5)
