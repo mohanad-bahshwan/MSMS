@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.19"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.12.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
 # limit) and fetch files by that commit (can't be stale)
@@ -148,6 +148,14 @@ class Text:
 
     def draw(self, cr, text, x, yc, px, weight, rgba):
         cr.set_source_rgba(*rgba)
+        self._draw(cr, text, x, yc, px, weight)
+
+    def draw_src(self, cr, text, x, yc, px, weight, src):
+        """Like draw, painted with a cairo source (a gradient)."""
+        cr.set_source(src)
+        self._draw(cr, text, x, yc, px, weight)
+
+    def _draw(self, cr, text, x, yc, px, weight):
         if self.pango:
             lay = self._layout(cr, text, px, weight)
             w, h = lay.get_pixel_size()
@@ -868,12 +876,35 @@ class Widget:
         cr.save(); cr.rectangle(x0, y0, pw, self.mem_h + 2); cr.clip()
         fade = min(1.0, self.mem_h / (MEM_ROW * len(pools) + 4))
         cr.set_source_rgba(1, 1, 1, 0.06 * fade); cr.rectangle(x0 + 14, y0, pw - 28, 1); cr.fill()
-        labw = max(self.text.width(cr, self.mem_label(p), 9, "bold") for p in pools)
+        LOGO = (("M", "#FFB340", "#D97F00", 1.0), ("S", "#FFB340", "#D97F00", 1.0),
+                ("M", "#5AB0FF", "#0A6CDB", 0.62), ("S", "#5AB0FF", "#0A6CDB", 0.62))
+        logow = sum(self.text.width(cr, l[0], 12, "bold") for l in LOGO)
+        labw = max([logow] + [self.text.width(cr, self.mem_label(p), 9, "bold") for p in pools[1:]])
         rtexts = [f"{p['used'] / GB_:.1f} / {p['total'] / GB_:.0f} GB" for p in pools]
         rw = max(self.text.width(cr, t, 10, "semibold") for t in rtexts)
         for pi, p in enumerate(pools):
             cy = y0 + 4 + MEM_ROW * pi + MEM_ROW / 2
-            self.text.draw(cr, self.mem_label(p), x0 + 16, cy, 9, "bold", (1, 1, 1, 0.42 * fade))
+            if pi == 0:
+                # the MSMS logo: letters as little memory gauges. "MS" full of orange (model), the second "MS" half
+                # full of blue (context), the rest of those letters faint: memory filling up, spelled in the name
+                lx_ = x0 + 16
+                for ch, c1, c2, lvl in LOGO:
+                    cw = self.text.width(cr, ch, 12, "bold")
+                    top, bot = cy - 4.6, cy + 4.6           # ~ the capitals' height at 12 px
+                    cut = bot - (bot - top) * lvl
+                    a1, a2 = hexc(c1), hexc(c2)
+                    g = cairo.LinearGradient(0, top, 0, bot)
+                    if lvl < 1:
+                        g.add_color_stop_rgba(0, 1, 1, 1, 0.22 * fade); g.add_color_stop_rgba((cut - top) / (bot - top), 1, 1, 1, 0.22 * fade)
+                        g.add_color_stop_rgba((cut - top) / (bot - top), 1, 1, 1, 0.9 * fade)
+                        g.add_color_stop_rgba((cut - top + 0.8) / (bot - top), a1[0], a1[1], a1[2], fade)
+                    else:
+                        g.add_color_stop_rgba(0, a1[0], a1[1], a1[2], fade)
+                    g.add_color_stop_rgba(1, a2[0], a2[1], a2[2], fade)
+                    self.text.draw_src(cr, ch, lx_, cy, 12, "bold", g)
+                    lx_ += cw
+            else:
+                self.text.draw(cr, self.mem_label(p), x0 + 16, cy, 9, "bold", (1, 1, 1, 0.42 * fade))
             bx, bw, bh = x0 + 16 + labw + 10, pw - 32 - labw - 10 - rw - 10, 14
             by = cy - bh / 2
             frac = p["used"] / p["total"]
@@ -916,7 +947,7 @@ class Widget:
             if free_w > 2:
                 self.regions.append(("memseg", (p["id"], "<free>"), x, cy - MEM_ROW / 2, free_w, MEM_ROW))
                 if free_w >= 14:
-                    fw_ = self.text.fit(cr, MEM_WORD["free"], 8.5, "bold", free_w - 7)
+                    fw_ = self.text.fit(cr, self.mem_label(p) if pi == 0 else MEM_WORD["free"], 8.5, "bold", free_w - 7)
                     tw = self.text.width(cr, fw_, 8.5, "bold")
                     self.text.draw(cr, fw_, x + free_w / 2 - tw / 2, cy, 8.5, "bold", (1, 1, 1, 0.35 * fade))
             cr.restore()

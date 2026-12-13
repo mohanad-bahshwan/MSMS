@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.0
+
+- **MSMS logo.** The memory bar's label is now the MSMS logo: letters as little memory gauges, the first "MS" full of orange (model weights), the second "MS" half full of blue (context).
+- **The bar's name moved into the bar.** MEMORY (or RAM) is written centred in the bar's free part, cut short if the free part is narrow.
+- Windows: the word in the free part of the bar didn't show at all since 1.11.5; fixed.
+
 ## 1.11.19
 
 - **Off is grey, not red.** A model that isn't loaded (and a server that's offline) shows a grey light with no glow.
