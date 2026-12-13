@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.1"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -349,7 +349,14 @@ function New-Chip($m) {
     $lock.Text = [char]0xE72E; $lock.FontFamily = $ICON; $lock.FontSize = 10; $lock.Margin = "6,1,0,0"
     $lock.VerticalAlignment = "Center"; $lock.Foreground = B "#66FFFFFF"; $lock.Visibility = "Collapsed"
 
-    $sp.Children.Add($g) | Out-Null; $sp.Children.Add($name) | Out-Null; $sp.Children.Add($lock) | Out-Null
+    # the name sits over an invisible bold copy of itself, so a pill is the same size live (bold) or not:
+    # turning green never makes it grow
+    $nameBox = New-Object System.Windows.Controls.Grid; $nameBox.VerticalAlignment = "Center"
+    $ghost = New-Object System.Windows.Controls.TextBlock
+    $ghost.Text = $name.Text; $ghost.FontFamily = $FONT; $ghost.FontSize = 12.5; $ghost.FontWeight = "SemiBold"; $ghost.Margin = $name.Margin
+    $ghost.Visibility = "Hidden"; $ghost.IsHitTestVisible = $false
+    $nameBox.Children.Add($ghost) | Out-Null; $nameBox.Children.Add($name) | Out-Null
+    $sp.Children.Add($g) | Out-Null; $sp.Children.Add($nameBox) | Out-Null; $sp.Children.Add($lock) | Out-Null
 
     # [ACTIVITY] small label after the name ("Reading 76%", "41 t/s") + a light sweep across the chip
     $act = New-Object System.Windows.Controls.TextBlock
@@ -389,7 +396,7 @@ function New-Chip($m) {
 
     $root.Opacity = 0
     Animate-Double $root ([System.Windows.UIElement]::OpacityProperty) 1 300
-    return @{ root = $root; stops = @($s0, $s1, $s2); fx = $fx; haloStops = @($h0, $h1); haloScale = $haloScale; core = $core; name = $name; lock = $lock;
+    return @{ root = $root; stops = @($s0, $s1, $s2); fx = $fx; haloStops = @($h0, $h1); haloScale = $haloScale; core = $core; name = $name; ghost = $ghost; lock = $lock;
               bar = $bar; barScale = $barScale; rev = -1; state = $null; model = $m;
               act = $act; sweep = $sweep; sweepMove = $sweepMove; actPhase = "idle" }
 }
@@ -397,7 +404,7 @@ function New-Chip($m) {
 function Set-ChipState($chip, $m, $serverUp) {
     $chip.model = $m
     $state = $m.state
-    if ($m.short -and $chip.name.Text -ne $m.short) { $chip.name.Text = $m.short }
+    if ($m.short -and $chip.name.Text -ne $m.short) { $chip.name.Text = $m.short; if ($chip.ghost) { $chip.ghost.Text = $m.short } }
     if ($script:hoverInfo -and $script:hoverId -eq $m.id) { $ToastText.Text = Hover-Text $m }
     if ($m.fits) { $chip.lock.Visibility = "Collapsed" } else { $chip.lock.Visibility = "Visible" }
 
@@ -1035,15 +1042,35 @@ function Mem-Color($b) {
 }
 function Mem-Word($b) { return [string]$MEM_WORD[(Mem-Kind $b)] }
 function New-MemWord($word, $fg) {
-    # the word inside a piece of the bar: always the whole word. A Viewbox shrinks it to fit a narrow piece
-    # (never grows it), and the piece has a fixed size and clips, so text never resizes anything.
+    # the word inside a piece of the bar, always at its full size; Fit-MemWord cuts it short ("CONTE...") to the
+    # piece's width. The piece has a fixed size and clips, so text never resizes anything.
     $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $word; $t.FontFamily = $FONT; $t.FontSize = 8.5; $t.FontWeight = "Bold"
     $t.Foreground = B $fg; $t.IsHitTestVisible = $false; $t.TextWrapping = "NoWrap"
-    $v = New-Object System.Windows.Controls.Viewbox
-    $v.Stretch = "Uniform"; $v.StretchDirection = "DownOnly"; $v.Margin = "3,1,4,1"
-    $v.HorizontalAlignment = "Center"; $v.VerticalAlignment = "Center"; $v.IsHitTestVisible = $false
-    $v.Child = $t
-    return $v
+    $t.HorizontalAlignment = "Center"; $t.VerticalAlignment = "Center"; $t.Tag = $word
+    return $t
+}
+$script:wordW = @{}
+function Word-Width($s) {
+    if (-not $script:wordW.ContainsKey($s)) {
+        $m = New-Object System.Windows.Controls.TextBlock; $m.Text = $s; $m.FontFamily = $FONT; $m.FontSize = 8.5; $m.FontWeight = "Bold"
+        $m.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+        $script:wordW[$s] = $m.DesiredSize.Width
+    }
+    return $script:wordW[$s]
+}
+function Fit-MemWord($t, $w) {
+    # the longest start of the word that fits the piece's width $w, with "..." when cut; nothing if not even 1 letter fits
+    if ($t -eq $null) { return }
+    $full = [string]$t.Tag; $room = $w - 6
+    $s = ""
+    if ((Word-Width $full) -le $room) { $s = $full }
+    else {
+        for ($n = $full.Length - 1; $n -ge 1; $n--) {
+            $c = $full.Substring(0, $n) + [char]0x2026
+            if ((Word-Width $c) -le $room) { $s = $c; break }
+        }
+    }
+    if ($t.Text -ne $s) { $t.Text = $s }
 }
 function Mem-Label($p) {
     $n = [string]$p.name
@@ -1117,7 +1144,7 @@ function New-MemSeg($poolId, $b) {
     }
     $g.Add_MouseEnter({ param($sn, $e) Show-MemInfo $sn.Tag.pool $sn.Tag.key })
     $g.Add_MouseLeave({ param($sn, $e) Hide-MemInfo $sn.Tag.pool })
-    return @{ grid = $g; stops = @($t0, $t1); kind = [string]$b.kind }
+    return @{ grid = $g; stops = @($t0, $t1); kind = [string]$b.kind; word = $g.Tag.word }
 }
 function New-MemRow($p) {
     $row = New-Object System.Windows.Controls.Grid; $row.Height = 20; $row.Margin = "6,0,6,0"; $row.Background = B "#00FFFFFF"
@@ -1197,6 +1224,7 @@ function Render-Memory {
             Animate-Color $sg.stops[1] $cp ((Shade $col 0.78).ToString()) 400
             $w = [Math]::Max(0, $bw * $b.bytes / $p.total)
             Animate-Double $sg.grid ([System.Windows.FrameworkElement]::WidthProperty) $w 700
+            Fit-MemWord $sg.word $w
             $i++
         }
         # the rest of the bar is free memory (hover it too)
@@ -1211,6 +1239,7 @@ function Render-Memory {
         if ($ui.bar.Children.IndexOf($ui.free) -lt 0) { $ui.bar.Children.Add($ui.free) | Out-Null }
         elseif ($ui.bar.Children.IndexOf($ui.free) -ne $ui.bar.Children.Count - 1) { $ui.bar.Children.Remove($ui.free); $ui.bar.Children.Add($ui.free) | Out-Null }
         $ui.free.Width = [Math]::Max(0, $bw * (1 - $p.used / $p.total))
+        Fit-MemWord $ui.free.Tag.word $ui.free.Width
     }
 }
 function Open-MemMenu($poolId, $anchor) {

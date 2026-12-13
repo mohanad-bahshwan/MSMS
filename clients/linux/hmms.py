@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.1"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -898,12 +898,10 @@ class Widget:
                         cr.move_to(sx, by + bh); cr.line_to(sx + bh, by); sx += 6
                     cr.stroke(); cr.restore()
                 word = self.mem_word(b)       # one word inside the piece, cut short with "…" when narrow
-                if word and w - 1 >= 8:             # the whole word, shrunk to fit a narrow piece
+                if word and w - 1 >= 14:            # full size, cut short ("CONTE…") to fit the piece
                     px = 8.5
+                    word = self.text.fit(cr, word, px, "bold", w - 7)
                     tw = self.text.width(cr, word, px, "bold")
-                    if tw > w - 7:
-                        px = max(4.0, px * (w - 7) / tw)
-                        tw = self.text.width(cr, word, px, "bold")
                     lum = 0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2]
                     tc = (0.08, 0.08, 0.1, 0.85 * lit * fade) if lum > 0.62 else (1, 1, 1, 0.95 * lit * fade)
                     if self.mem_kind(b) == "system":      # SYSTEM: dark grey on the grey piece
@@ -914,13 +912,10 @@ class Widget:
             free_w = bx + bw - x
             if free_w > 2:
                 self.regions.append(("memseg", (p["id"], "<free>"), x, cy - MEM_ROW / 2, free_w, MEM_ROW))
-                if free_w >= 8:
-                    px = 8.5
-                    tw = self.text.width(cr, MEM_WORD["free"], px, "bold")
-                    if tw > free_w - 7:
-                        px = max(4.0, px * (free_w - 7) / tw)
-                        tw = self.text.width(cr, MEM_WORD["free"], px, "bold")
-                    self.text.draw(cr, MEM_WORD["free"], x + free_w / 2 - tw / 2, cy, px, "bold", (1, 1, 1, 0.35 * fade))
+                if free_w >= 14:
+                    fw_ = self.text.fit(cr, MEM_WORD["free"], 8.5, "bold", free_w - 7)
+                    tw = self.text.width(cr, fw_, 8.5, "bold")
+                    self.text.draw(cr, fw_, x + free_w / 2 - tw / 2, cy, 8.5, "bold", (1, 1, 1, 0.35 * fade))
             cr.restore()
             rounded(cr, bx + 0.5, by + 0.5, bw - 1, bh - 1, bh / 2 - 0.5); cr.set_source_rgba(1, 1, 1, 0.08 * fade)
             cr.set_line_width(1); cr.stroke()
