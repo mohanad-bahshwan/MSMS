@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.12.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.12.1"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -1134,28 +1134,55 @@ function Fit-MemWord($t, $w) {
     }
     if ($t.Text -ne $s) { $t.Text = $s }
 }
-function Set-Logo($tb) {
-    # the MSMS logo: letters as little memory gauges. "MS" full of orange (model), the second "MS" half full of
-    # blue (context), the rest of those letters faint: memory filling up, spelled in the name itself.
-    $tb.Inlines.Clear(); $tb.Text = ""
-    $tb.FontFamily = $FONT; $tb.FontSize = 12.5; $tb.FontWeight = "Black"
-    foreach ($l in @(@("M", "#FFB340", "#D97F00", 1.0), @("S", "#FFB340", "#D97F00", 1.0), @("M", "#5AB0FF", "#0A6CDB", 0.62), @("S", "#5AB0FF", "#0A6CDB", 0.62))) {
-        $r = New-Object System.Windows.Documents.Run $l[0]
-        $g = New-Object System.Windows.Media.LinearGradientBrush; $g.StartPoint = "0,0"; $g.EndPoint = "0,1"
+function New-Logo {
+    # MSMS: the letters are little memory gauges, pulled tight so they interlock. The first "MS" is full of the
+    # ready green, the second "MS" half full of the revving blue. Each letter cuts a thin gap (the pill's colour)
+    # into the one it overlaps, so the overlaps stay crisp. Drawn as outlines, so the fill line is exact.
+    $size = 13.0; $track = -0.10 * $size; $knock = 0.06 * $size * 2
+    $tf = [System.Windows.Media.Typeface]::new([System.Windows.Media.FontFamily]::new("Segoe UI"), [System.Windows.FontStyles]::Normal,
+                                               [System.Windows.FontWeights]::Black, [System.Windows.FontStretches]::Normal)
+    $spec = @(@("M", "#5BE584", "#1E9E4A", 1.0), @("S", "#5BE584", "#1E9E4A", 1.0), @("M", "#6CB8FF", "#0A6CDB", 0.55), @("S", "#6CB8FF", "#0A6CDB", 0.55))
+    $x = 0.0; $parts = @()
+    $minX = [double]::MaxValue; $minY = [double]::MaxValue; $maxX = [double]::MinValue; $maxY = [double]::MinValue
+    foreach ($l in $spec) {
+        $ft = $null
+        try { $ft = [System.Windows.Media.FormattedText]::new($l[0], [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight, $tf, $size, [System.Windows.Media.Brushes]::White, 1.0) }
+        catch { $ft = [System.Windows.Media.FormattedText]::new($l[0], [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight, $tf, $size, [System.Windows.Media.Brushes]::White) }
+        $geo = $ft.BuildGeometry([System.Windows.Point]::new($x, 0))
+        $bd = $geo.Bounds
+        $minX = [Math]::Min($minX, $bd.Left); $minY = [Math]::Min($minY, $bd.Top); $maxX = [Math]::Max($maxX, $bd.Right); $maxY = [Math]::Max($maxY, $bd.Bottom)
+        $parts += , @($geo, $l)
+        $x += $ft.WidthIncludingTrailingWhitespace + $track
+    }
+    $pad = $knock / 2 + 0.5
+    $cv = New-Object System.Windows.Controls.Canvas
+    $cv.Width = ($maxX - $minX) + 2 * $pad; $cv.Height = ($maxY - $minY) + 2 * $pad
+    $cv.HorizontalAlignment = "Left"; $cv.VerticalAlignment = "Center"; $cv.Background = B "#01000000"
+    foreach ($pt in $parts) {
+        $geo = $pt[0]; $l = $pt[1]
+        $kp = New-Object System.Windows.Shapes.Path; $kp.Data = $geo; $kp.Stroke = B "#FF17181B"; $kp.StrokeThickness = $knock
+        $kp.StrokeLineJoin = "Round"; $kp.IsHitTestVisible = $false
+        $fp = New-Object System.Windows.Shapes.Path; $fp.Data = $geo; $fp.IsHitTestVisible = $false
+        $g = New-Object System.Windows.Media.LinearGradientBrush; $g.StartPoint = "0,0"; $g.EndPoint = "0,1"   # over the letter's own box
         if ($l[3] -ge 1) {
-            $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $l[1]), 0.2))
-            $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $l[2]), 0.8))
+            $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $l[1]), 0))
+            $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $l[2]), 1))
         } else {
-            # glyphs span ~0.22..0.80 of the line box: the fill level sits at that share of the glyph's height
-            $cut = 0.80 - 0.58 * $l[3]
-            foreach ($st in @(@("#38FFFFFF", 0), @("#38FFFFFF", $cut), @("#E6FFFFFF", $cut), @("#E6FFFFFF", $cut + 0.025), @($l[1], $cut + 0.025), @($l[2], 0.8))) {
+            $cut = 1 - $l[3]
+            foreach ($st in @(@("#2EFFFFFF", 0), @("#2EFFFFFF", $cut), @("#D9FFFFFF", $cut), @("#D9FFFFFF", $cut + 0.07), @($l[1], $cut + 0.07), @($l[2], 1))) {
                 $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $st[0]), $st[1]))
             }
         }
-        $r.Foreground = $g
-        $tb.Inlines.Add($r)
+        $fp.Fill = $g
+        foreach ($el in @($kp, $fp)) {
+            [System.Windows.Controls.Canvas]::SetLeft($el, $pad - $minX); [System.Windows.Controls.Canvas]::SetTop($el, $pad - $minY)
+            $cv.Children.Add($el) | Out-Null
+        }
     }
-    $tb.ToolTip = "MSMS - Model Server Memory Status"
+    $wrap = New-Object System.Windows.Controls.Grid; $wrap.MinWidth = 44; $wrap.Margin = "0,0,10,0"; $wrap.VerticalAlignment = "Center"
+    $wrap.Children.Add($cv) | Out-Null
+    $wrap.ToolTip = "MSMS - Model Server Memory Status"; $wrap.Background = B "#01000000"
+    return $wrap
 }
 function Mem-Label($p) {
     $n = [string]$p.name
@@ -1280,7 +1307,10 @@ function Render-Memory {
         $ui = $script:memUi[$p.id]; if (-not $ui) { continue }
         if ($p.id -eq $pools[0].id) {
             # first bar: the MSMS logo where its name was; the name (MEMORY / RAM) goes into the bar's free part
-            if (-not $ui.logo) { Set-Logo $ui.label; $ui.logo = $true }
+            if (-not $ui.logo) {
+                $lg = New-Logo; [System.Windows.Controls.Grid]::SetColumn($lg, 0); $ui.row.Children.Add($lg) | Out-Null
+                $ui.label.Visibility = "Collapsed"; $ui.logo = $lg
+            }
         } else { $ui.label.Text = Mem-Label $p }
         $frac = $p.used / $p.total
         $ui.text.Text = "$('{0:N1}' -f ($p.used / $GB)) / $([Math]::Round($p.total / $GB)) GB"
