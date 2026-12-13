@@ -10,7 +10,7 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.5.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.6.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
 $script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
@@ -234,6 +234,12 @@ function Show-Toast($text, $kind = "info") {
 $script:hoverInfo = $false; $script:hoverId = $null
 $DOT = "  " + [char]0x00B7 + "  "
 function Hover-Text($m) {
+    if ($m.svc -ne $null) {      # A1111 / ComfyUI / SillyTavern chip
+        $v = @($script:last.services)[$m.svc]
+        $t = "$($v.name)$DOT$($m.name)"
+        if ($v.info) { $t += "$DOT$($v.info)" }
+        return $t
+    }
     $t = "$($m.name)$DOT$($PALETTE[$m.state].label)$DOT$($m.size_gb) GB"
     if (-not $m.fits) { $t += "$DOT" + "too big" }
     return $t
@@ -480,10 +486,12 @@ function Set-BarColor($chip, $hex) {
 function Set-Activity($chip, $a) {
     $phase = "idle"
     if ($a -and $chip.state -eq "live") { $phase = $a.phase }
+    $word = "Reading"
+    if ($phase -eq "generating") { $phase = "reading"; $word = "Generating" }
     $op = [System.Windows.UIElement]::OpacityProperty
     $fxOp = [System.Windows.UIElement]::OpacityProperty
     if ($phase -eq "reading") {
-        if ($a.progress -ne $null) { $chip.act.Text = "Reading $([int]([double]$a.progress * 100))%" } else { $chip.act.Text = "Reading..." }
+        if ($a.progress -ne $null) { $chip.act.Text = "$word $([int]([double]$a.progress * 100))%" } else { $chip.act.Text = "$word..." }
         $chip.act.Foreground = B "#FF6FF5C8"; $chip.act.Visibility = "Visible"
         if ($chip.actPhase -ne "reading") {
             $sw = [System.Windows.Media.Animation.DoubleAnimation]::new(-1, 1, (Dur 1100))
@@ -549,8 +557,84 @@ function Disarm {
     $script:armed = $null; $script:armedEl = $null
 }
 
+# ---------- extra services ----------
+function Svc-Label($v) {
+    # what the service's chip says: the model in memory, the one loading, or the service state
+    if ($v.kind -eq "sillytavern") { if ($v.up) { return "running" } else { return "offline" } }
+    if (-not $v.up) { return "offline" }
+    $id = $v.loading; if (-not $id) { $id = $v.current }
+    if (-not $id) { if ($v.kind -eq "comfyui") { return "idle" } else { return "no model" } }
+    $hit = @($v.models | Where-Object { $_.id -eq $id }) | Select-Object -First 1
+    if ($hit) { return $hit.short }
+    return ($id -split '[\\/]')[-1]
+}
+function Svc-ChipModel($v, $i) {
+    $st = [string]$v.state; if (-not $PALETTE.ContainsKey($st)) { $st = "unknown" }
+    $full = $v.current; if ($v.loading) { $full = $v.loading }
+    if (-not $full) { $full = Svc-Label $v }
+    return [pscustomobject]@{ id = "svc:$i"; name = [string]$full; short = (Svc-Label $v); state = $st; size_gb = 0; fits = $true; svc = $i }
+}
+function Send-SvcAction($i, $op, $model) {
+    $url = "$Base/action/svc?i=$i&op=$op"
+    if ($model) { $url += "&model=" + [Uri]::EscapeDataString($model) }
+    $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $url)
+    $req.Headers.Add("X-ModelState", "1")
+    $script:actTask = $http.SendAsync($req)
+    $script:nextPoll = [DateTime]::Now
+}
+function Build-SvcMenu($i) {
+    $box = $ModelMenuItems
+    $box.Children.Clear()
+    $v = @($script:last.services)[$i]
+    $h = New-Object System.Windows.Controls.StackPanel; $h.Margin = "12,8,12,6"
+    $t1 = New-Object System.Windows.Controls.TextBlock
+    $t1.Text = $v.name; $t1.FontFamily = $FONT; $t1.FontSize = 13; $t1.FontWeight = "SemiBold"; $t1.Foreground = B "#F2FFFFFF"
+    $h.Children.Add($t1) | Out-Null
+    $line = "OFFLINE"; $col = "#99FFFFFF"
+    if ($v.up) { $line = "RUNNING"; $col = "#7CFFA4" }
+    if ($v.info) { $line += "   -   $($v.info)" }
+    $t2 = New-Object System.Windows.Controls.TextBlock
+    $t2.Text = $line; $t2.FontFamily = $FONT; $t2.FontSize = 10.5; $t2.FontWeight = "SemiBold"; $t2.Foreground = B $col; $t2.Margin = "0,2,0,0"
+    $h.Children.Add($t2) | Out-Null
+    if ($v.message) {
+        $t3 = New-Object System.Windows.Controls.TextBlock
+        $t3.Text = $v.message; $t3.FontFamily = $FONT; $t3.FontSize = 10.5; $t3.Foreground = B "#FFC94D"; $t3.Margin = "0,3,0,0"
+        $t3.TextWrapping = "Wrap"; $t3.MaxWidth = 300
+        $h.Children.Add($t3) | Out-Null
+    }
+    $box.Children.Add($h) | Out-Null
+    if ($v.kind -eq "sillytavern") { return }
+    New-MenuSep $box
+    if ($v.can_unload -and ($v.current -or $v.kind -eq "comfyui")) {
+        $txt = "Unload model"; if ($v.kind -eq "comfyui") { $txt = "Free VRAM (unload models)" }
+        New-MenuRow ([char]0xE898) $txt "svc:${i}:unload" "#FF8A8E" $true $box | Out-Null
+        New-MenuSep $box
+    }
+    if ($v.kind -eq "comfyui") {
+        New-MenuRow ([char]0xE946) "ComfyUI loads a model when a workflow runs" "none" "#99FFFFFF" $false $box | Out-Null
+    }
+    $ms = @($v.models); $n = 0
+    foreach ($m in $ms) {
+        if ($n -ge 25) { New-MenuRow ([char]0xE712) "...and $($ms.Count - 25) more" "none" "#99FFFFFF" $false $box | Out-Null; break }
+        $n++
+        if ($m.state -eq "live") { New-MenuRow ([char]0xE73E) "$($m.short)   (in memory)" "none" "#7CFFA4" $false $box | Out-Null }
+        elseif ($m.state -eq "loading") { New-MenuRow ([char]0xE895) "$($m.short)   loading..." "none" "#6FB8FF" $false $box | Out-Null }
+        elseif ($v.can_load -and -not $v.loading) { New-MenuRow ([char]0xE768) "Load $($m.short)" "svc:${i}:load:$($m.id)" "#E6FFFFFF" $true $box | Out-Null }
+        else { New-MenuRow ([char]0xE7C3) $m.short "none" "#99FFFFFF" $false $box | Out-Null }
+    }
+    if ($ms.Count -eq 0) { New-MenuRow ([char]0xE946) "No models found" "none" "#99FFFFFF" $false $box | Out-Null }
+}
+
 function Chip-Click($id) {
     if ($id.StartsWith("<")) { Build-Menu; $Menu.IsOpen = $true; return }
+    if ($id.StartsWith("svc:")) {
+        $chip = $script:chipMap[$id]; if (-not $chip -or $script:last -eq $null) { return }
+        $Menu.IsOpen = $false
+        Build-SvcMenu ([int]$id.Substring(4))
+        $ModelMenu.PlacementTarget = $chip.root
+        $ModelMenu.IsOpen = $true
+        return
+    }
     $chip = $script:chipMap[$id]; if (-not $chip) { return }
     if ($script:last -eq $null) { Show-Toast "Can't reach the $($script:engine) server" "err"; Shake $chip.root; return }
     $Menu.IsOpen = $false
@@ -685,6 +769,12 @@ function Menu-Click($row, $key) {
             $script:cfg.hidden = @($script:cfg.hidden) + $key.Substring(5); Save-Config; $script:order = ""; Render
         }
         "do:*"      { $ModelMenu.IsOpen = $false; Send-Action $key.Substring(3) $null }
+        "svc:*"     {
+            $ModelMenu.IsOpen = $false
+            $parts = $key.Split(":", 4)      # svc:<i>:<op>[:<model id>]
+            $mid = $null; if ($parts.Count -gt 3) { $mid = $parts[3] }
+            Send-SvcAction ([int]$parts[1]) $parts[2] $mid
+        }
         "none"      { }
         "reset" { $script:cfg.left = $null; $script:cfg.top = $null; Save-Config; Place-Window; $Menu.IsOpen = $false }
         "exit"  { $win.Close() }   # quits until next login (or run it again)
@@ -813,6 +903,8 @@ function Render {
     $order = ($models | ForEach-Object { $_.id }) -join "|"
     if ($s -eq $null) { $order = "<offline>" }
     if ($models.Count -eq 0 -and $s) { $order = "<empty>" }
+    $svcs = @(); if ($s -and $s.services) { $svcs = @($s.services) }
+    for ($i = 0; $i -lt $svcs.Count; $i++) { $order += "||svc$i=$($svcs[$i].name)" }
 
     if ($order -ne $script:order) {
         $script:order = $order
@@ -826,6 +918,16 @@ function Render {
         } else {
             foreach ($m in $models) { $c = New-Chip $m; $script:chipMap[$m.id] = $c; $Chips.Children.Add($c.root) | Out-Null }
         }
+        # extra services (A1111 / ComfyUI / SillyTavern): a divider, their name, one chip for the model in memory
+        for ($i = 0; $i -lt $svcs.Count; $i++) {
+            $div = New-Object System.Windows.Shapes.Rectangle; $div.Width = 1; $div.Margin = "6,7,6,7"; $div.Fill = B "#1FFFFFFF"
+            $Chips.Children.Add($div) | Out-Null
+            $lab = New-Object System.Windows.Controls.TextBlock
+            $lab.Text = $svcs[$i].name; $lab.FontFamily = $FONT; $lab.FontSize = 10.5; $lab.FontWeight = "Bold"
+            $lab.Foreground = B "#73FFFFFF"; $lab.VerticalAlignment = "Center"; $lab.Margin = "2,0,4,0"
+            $Chips.Children.Add($lab) | Out-Null
+            $c = New-Chip (Svc-ChipModel $svcs[$i] $i); $script:chipMap["svc:$i"] = $c; $Chips.Children.Add($c.root) | Out-Null
+        }
     }
     if ($s -eq $null) {
         Set-ChipState $script:chipMap["<offline>"] ([pscustomobject]@{ id = "Can't reach $Base"; name = ""; state = "unknown"; size_gb = 0; fits = $true }) $false
@@ -838,6 +940,14 @@ function Render {
         Set-ChipState $script:chipMap["<empty>"] ([pscustomobject]@{ id = "Open the power menu to choose models"; name = ""; state = "unknown"; size_gb = 0; fits = $true }) $true
     } else {
         foreach ($m in $models) { Set-ChipState $script:chipMap[$m.id] $m ($s.server -eq "up") }
+    }
+    for ($i = 0; $i -lt $svcs.Count; $i++) {
+        $c = $script:chipMap["svc:$i"]
+        if ($c) {
+            $sm = Svc-ChipModel $svcs[$i] $i
+            Set-ChipState $c $sm $true
+            if ($ACTIVITY) { Set-Activity $c $svcs[$i].activity }
+        }
     }
     # [ACTIVITY]
     $script:anyReading = $false

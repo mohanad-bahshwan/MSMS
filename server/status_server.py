@@ -8,6 +8,8 @@ POST /action/offload             offload the loaded model (fast restart that com
 POST /action/restart             restart the MLX server (comes back on its default model)
 POST /action/stop                stop the MLX server (nothing loaded)
 POST /action/start               start it again
+POST /action/svc?i=<n>&op=load&model=<id>   extra services (A1111 / ComfyUI / SillyTavern): load a model
+POST /action/svc?i=<n>&op=unload            ... unload (A1111) or free VRAM (ComfyUI)
 POST requests must carry the header X-ModelState: 1 (blocks drive-by browser posts).
 Models too big for this machine's model memory are refused instead of crashing the server.
 
@@ -25,6 +27,8 @@ Settings (environment, set by the services server/install.sh creates):
   HMMS_SERVER_CMD_FILE  supervisor mode: JSON list with the server command (HMMS_MLX_CMD_FILE also works)
   HMMS_MEM_FRACTION  largest model allowed, as a share of the model memory      default 0.70
   HMMS_MEMORY_GB     override the model memory (GB) if detection is wrong
+  HMMS_SERVICES_FILE extra services to show (A1111 / Forge, ComfyUI, SillyTavern)   default services.json here:
+                     [{"kind": "a1111" | "comfyui" | "sillytavern", "name": ..., "url": ..., "models_dir": ...}]
 """
 import json, os, re, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -690,6 +694,254 @@ def lc_action(kind, model_id):
 
 # ---------- http ----------
 
+# ---------- extra services: A1111 / Forge, ComfyUI, SillyTavern ----------
+SERVICES_FILE = os.environ.get("HMMS_SERVICES_FILE") or os.path.join(HERE, "services.json")
+SD_EXT = (".safetensors", ".ckpt", ".gguf", ".sft")
+SVC_TITLES = {"a1111": "A1111", "comfyui": "ComfyUI", "sillytavern": "SillyTavern"}
+
+
+def load_services():
+    try:
+        with open(SERVICES_FILE, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+    except Exception:
+        return []
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        kind = str(e.get("kind", "")).lower().replace(" ", "").replace("-", "")
+        if kind in ("forge", "sdwebui", "automatic1111", "stablediffusion"):
+            kind = "a1111"
+        if kind not in SVC_TITLES or not e.get("url"):
+            continue
+        out.append({"kind": kind, "name": e.get("name") or SVC_TITLES[kind], "url": str(e["url"]).rstrip("/"),
+                    "models_dir": e.get("models_dir") or "", "lock": threading.Lock(),
+                    "unloaded": False, "loading": None, "last_run": None, "freed_run": None,
+                    "snap": {"kind": kind, "name": e.get("name") or SVC_TITLES[kind], "up": False, "models": [],
+                             "current": None, "state": "unknown", "activity": {"phase": "idle"},
+                             "can_load": False, "can_unload": False, "info": "", "message": ""}})
+    return out
+
+
+def svc_get(svc, path, timeout=3):
+    try:
+        with urllib.request.urlopen(svc["url"] + path, timeout=timeout) as r:
+            body = r.read()
+            try:
+                return r.status, json.loads(body or b"null")
+            except ValueError:
+                return r.status, None
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except Exception:
+        return None, None
+
+
+def svc_post(svc, path, obj, timeout=30):
+    req = urllib.request.Request(svc["url"] + path, data=json.dumps(obj).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return None
+
+
+def folder_models(d):
+    """Model files in a folder (and its subfolders), as names relative to it."""
+    out = []
+    if not d or not os.path.isdir(d):
+        return out
+    for root, dirs, files in os.walk(d):
+        if root[len(d):].count(os.sep) >= 3:
+            dirs[:] = []
+        for f in files:
+            if f.lower().endswith(SD_EXT):
+                out.append(os.path.relpath(os.path.join(root, f), d).replace("\\", "/"))
+    return sorted(out, key=str.lower)
+
+
+def _stem(name):
+    n = re.split(r"[\\/]", name or "")[-1]
+    n = re.sub(r"\s*\[[0-9a-f]+\]$", "", n)            # A1111 titles end in " [hash]"
+    for ext in SD_EXT:
+        if n.lower().endswith(ext):
+            n = n[: -len(ext)]
+    return n
+
+
+def _same(a, b):
+    return bool(a) and bool(b) and _stem(a).lower() == _stem(b).lower()
+
+
+def a1111_poll(svc):
+    snap = {"can_load": False, "can_unload": False, "info": "", "activity": {"phase": "idle"}}
+    code, models = svc_get(svc, "/sdapi/v1/sd-models")
+    up = code is not None
+    api = code == 200 and isinstance(models, list)
+    names = [m.get("title") or m.get("model_name") for m in models] if api else []
+    if not names:
+        names = folder_models(svc["models_dir"])
+    current = None
+    if api:
+        c2, opts = svc_get(svc, "/sdapi/v1/options", timeout=4)
+        if c2 == 200 and isinstance(opts, dict):
+            cur = opts.get("sd_model_checkpoint")
+            current = next((n for n in names if _same(n, cur) or n == cur), cur)
+        c3, prog = svc_get(svc, "/sdapi/v1/progress?skip_current_image=true")
+        if c3 == 200 and isinstance(prog, dict):
+            st = prog.get("state") or {}
+            if st.get("job_count", 0) > 0 or (prog.get("progress") or 0) > 0:
+                snap["activity"] = {"phase": "generating", "progress": prog.get("progress") or 0}
+                svc["unloaded"] = False          # generating means a model is in memory
+        snap.update(can_load=True, can_unload=True)
+    elif up:
+        snap["message"] = "Start A1111 with --api so HMMS can see and switch its models"
+    snap.update(up=up, names=names, current=current)
+    return snap
+
+
+def comfy_last_ckpt(svc):
+    code, hist = svc_get(svc, "/history?max_items=1")
+    if code != 200 or not isinstance(hist, dict) or not hist:
+        return None, None
+    pid, item = list(hist.items())[-1]
+    graph = (item.get("prompt") or [None, None, {}])[2] or {}
+    for node in graph.values():
+        inputs = node.get("inputs") or {}
+        for key in ("ckpt_name", "unet_name", "model_name"):
+            if isinstance(inputs.get(key), str):
+                return pid, inputs[key]
+    return pid, None
+
+
+def comfy_poll(svc):
+    snap = {"can_load": False, "can_unload": False, "info": "", "activity": {"phase": "idle"}}
+    code, ckpts = svc_get(svc, "/models/checkpoints")
+    up = code is not None
+    names = list(ckpts) if code == 200 and isinstance(ckpts, list) else []
+    if not up:
+        code2, _ = svc_get(svc, "/system_stats")
+        up = code2 is not None
+    for n in folder_models(svc["models_dir"]):
+        if not any(_same(n, x) for x in names):
+            names.append(n)
+    current = None
+    if up:
+        c, st = svc_get(svc, "/system_stats")
+        if c == 200 and isinstance(st, dict) and st.get("devices"):
+            d = st["devices"][0]
+            tot, free = d.get("vram_total") or 0, d.get("vram_free") or 0
+            if tot:
+                snap["info"] = f"VRAM {round((tot - free) / GB, 1)} / {round(tot / GB, 1)} GB used"
+        c, q = svc_get(svc, "/queue")
+        if c == 200 and isinstance(q, dict) and q.get("queue_running"):
+            n = len(q.get("queue_pending") or [])
+            snap["activity"] = {"phase": "generating", "progress": None, "queued": n}
+        pid, ck = comfy_last_ckpt(svc)
+        if pid and pid != svc["freed_run"]:      # a model used since our last "free VRAM"
+            current = next((n for n in names if _same(n, ck)), ck)
+        snap.update(can_unload=True)
+    snap.update(up=up, names=names, current=current)
+    return snap
+
+
+def tavern_poll(svc):
+    code, _ = svc_get(svc, "/", timeout=3)
+    return {"up": code is not None and code < 500, "names": [], "current": None, "can_load": False,
+            "can_unload": False, "info": "", "activity": {"phase": "idle"}}
+
+
+def svc_refresh(svc):
+    poll = {"a1111": a1111_poll, "comfyui": comfy_poll, "sillytavern": tavern_poll}[svc["kind"]]
+    try:
+        snap = poll(svc)
+    except Exception as e:
+        snap = {"up": False, "names": [], "current": None, "info": "", "activity": {"phase": "idle"},
+                "can_load": False, "can_unload": False, "message": str(e)}
+    names, current, loading = snap.pop("names"), snap["current"], svc["loading"]
+    if svc["kind"] == "a1111" and svc["unloaded"]:
+        current = None
+    snap["current"] = current
+    snap["loading"] = loading
+    models = []
+    for n in names:
+        st = "loading" if loading and _same(n, loading) else ("live" if current and _same(n, current) else "dead")
+        models.append({"id": n, "name": _stem(n), "short": short(_stem(n)), "state": st})
+    if svc["kind"] == "sillytavern":
+        state = "live" if snap["up"] else "dead"
+    elif not snap["up"]:
+        state = "unknown"
+    else:
+        state = "loading" if loading else ("live" if current else "dead")
+    snap.update(kind=svc["kind"], name=svc["name"], models=models, state=state)
+    snap.setdefault("message", "")
+    svc["snap"] = snap
+
+
+def services_loop():
+    while True:
+        for svc in SERVICES:
+            svc_refresh(svc)
+        time.sleep(1.5)
+
+
+def svc_action(i, op, model):
+    if not (0 <= i < len(SERVICES)):
+        return 404, False, "No such service"
+    svc = SERVICES[i]
+    snap, title = svc["snap"], svc["name"]
+    if not snap.get("up"):
+        return 409, False, f"{title} isn't running"
+    if svc["loading"]:
+        return 409, False, f"{title} is busy loading {_stem(svc['loading'])}"
+    if op == "load":
+        if not snap.get("can_load"):
+            if svc["kind"] == "comfyui":
+                return 400, False, "ComfyUI loads a model when you run a workflow that uses it"
+            return 400, False, snap.get("message") or f"{title} can't load models from here"
+        if not model:
+            return 400, False, "Which model?"
+
+        def run():
+            if svc["unloaded"] and _same(model, svc.get("last_current")):
+                svc_post(svc, "/sdapi/v1/reload-checkpoint", {}, timeout=900)   # same model back in memory
+            else:
+                svc_post(svc, "/sdapi/v1/options", {"sd_model_checkpoint": model}, timeout=900)   # switches + loads
+            svc["unloaded"] = False
+            svc["loading"] = None
+            svc_refresh(svc)
+        svc["loading"] = model
+        svc_refresh(svc)
+        threading.Thread(target=run, daemon=True).start()
+        return 200, True, f"Loading {_stem(model)} in {title}"
+    if op == "unload":
+        if not snap.get("can_unload"):
+            return 400, False, snap.get("message") or f"{title} can't unload from here"
+
+        def run():
+            if svc["kind"] == "a1111":
+                svc["last_current"] = snap.get("current")
+                if svc_post(svc, "/sdapi/v1/unload-checkpoint", {}, timeout=300) == 200:
+                    svc["unloaded"] = True
+            elif svc_post(svc, "/free", {"unload_models": True, "free_memory": True}, timeout=120) == 200:
+                svc["freed_run"], _ = comfy_last_ckpt(svc)
+            svc_refresh(svc)
+        threading.Thread(target=run, daemon=True).start()
+        return 200, True, f"Freeing {title}'s VRAM" if svc["kind"] == "comfyui" else f"Unloading {title}'s model"
+    return 400, False, "Unknown action"
+
+
+SERVICES = load_services()
+
+
+def with_services(st):
+    if SERVICES:
+        st["services"] = [svc["snap"] for svc in SERVICES]
+    return st
+
+
 class H(BaseHTTPRequestHandler):
     def send_json(self, code, obj):
         body = json.dumps(obj).encode()
@@ -702,7 +954,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         name = self.path.split("?")[0].lstrip("/")
         if name in ("status", ""):
-            self.send_json(200, status())
+            self.send_json(200, with_services(status()))
         else:
             self.send_json(404, {"ok": False, "message": "Not found"})
 
@@ -713,8 +965,16 @@ class H(BaseHTTPRequestHandler):
         if not url.path.startswith("/action/"):
             return self.send_json(404, {"ok": False, "message": "Not found"})
         kind = url.path[len("/action/"):]
-        model = urllib.parse.parse_qs(url.query).get("model", [None])[0]
-        code, ok, msg = start_action(kind, model)
+        q = urllib.parse.parse_qs(url.query)
+        model = q.get("model", [None])[0]
+        if kind == "svc":
+            try:
+                i = int(q.get("i", ["-1"])[0])
+            except ValueError:
+                i = -1
+            code, ok, msg = svc_action(i, q.get("op", [""])[0], model)
+        else:
+            code, ok, msg = start_action(kind, model)
         self.send_json(code, {"ok": ok, "message": msg})
 
     def log_message(self, *a):
@@ -733,6 +993,8 @@ if __name__ == "__main__":
                     signal.signal(getattr(signal, sig), MANAGER.shutdown)
                 except Exception:
                     pass
+    if SERVICES:
+        threading.Thread(target=services_loop, daemon=True).start()
     for attempt in range(120):              # at boot the address (e.g. Tailscale) may not exist yet
         try:
             httpd = ThreadingHTTPServer((HOST, PORT), H)

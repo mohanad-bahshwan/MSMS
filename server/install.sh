@@ -384,12 +384,101 @@ else
 fi
 for a in $EXTRA; do SRV+=("$a"); done
 
+# ======================= extra services: A1111 / Forge, ComfyUI, SillyTavern =======================
+url_code() { curl -s -o /dev/null -m 2 -w '%{http_code}' "$1" 2>/dev/null || true; }
+app_root() {   # folder of a running app from its python command line: $1 = script names (a|b), $2 = marker in that folder
+  ps -ww -eo pid=,args= 2>/dev/null | while read -r pid args; do
+    for t in $args; do
+      case "${t##*/}" in $1) ;; *) continue ;; esac
+      for c in "$t" "/proc/$pid/cwd/$t"; do
+        [ -f "$c" ] || continue
+        d=$(cd "$(dirname "$c")" 2>/dev/null && pwd -P) || continue
+        [ -e "$d/$2" ] && { echo "$d"; return 0; }
+      done
+    done
+  done
+}
+SVC_FILE="$HM/services.json"
+SVC_OLD=$( [ -f "$SVC_FILE" ] && cat "$SVC_FILE" || echo "[]")
+svc_prev() { printf '%s' "$SVC_OLD" | "$PYTHON_ANY" -c 'import json,sys
+k, f = sys.argv[1], sys.argv[2]
+try:
+    e = next((x for x in json.load(sys.stdin) if x.get("kind") == k), None)
+except Exception:
+    e = None
+print("" if e is None else (e.get(f) or "") if f != "any" else "y")' "$1" "$2" 2>/dev/null || true; }
+SVC_ARGS=()
+NOW_A=$(url_code http://127.0.0.1:7860/sdapi/v1/sd-models); NOW_C=$(url_code http://127.0.0.1:8188/system_stats); NOW_T=$(url_code http://127.0.0.1:8000/)
+ANYDEF=n
+for c in "$NOW_A" "$NOW_C" "$NOW_T"; do [ -n "$c" ] && [ "$c" != 000 ] && ANYDEF=y; done
+[ "$SVC_OLD" != "[]" ] && [ -n "$(printf '%s' "$SVC_OLD" | tr -d '[:space:][]')" ] && ANYDEF=y
+say ""
+say "  HMMS can also show Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill."
+if yesno "  Do you also run any of these on this computer: A1111 / Forge, ComfyUI or SillyTavern?" "$ANYDEF"; then
+  for K in a1111 comfyui sillytavern; do
+    case $K in
+      a1111)       T="Stable Diffusion: A1111 / Forge"; N=A1111;       U=http://127.0.0.1:7860; P=/sdapi/v1/sd-models; NOW=$NOW_A
+                   LEAVES="launch.py|webui.py"; MARK=webui.py;     SUB=models/Stable-diffusion; DQ="Folder with your Stable Diffusion models" ;;
+      comfyui)     T=ComfyUI; N=ComfyUI; U=http://127.0.0.1:8188; P=/system_stats; NOW=$NOW_C
+                   LEAVES="main.py"; MARK=custom_nodes; SUB=models/checkpoints; DQ="Folder with your ComfyUI checkpoints" ;;
+      sillytavern) T=SillyTavern; N=SillyTavern; U=http://127.0.0.1:8000; P=/; NOW=$NOW_T; SUB="" ;;
+    esac
+    DEF=n; HINT=""
+    [ -n "$(svc_prev $K any)" ] && DEF=y
+    if [ -n "$NOW" ] && [ "$NOW" != 000 ]; then DEF=y; HINT=" (it's running now)"; fi
+    say ""
+    yesno "  Add $T$HINT?" "$DEF" || continue
+    PU=$(svc_prev $K url); [ -n "$PU" ] && U="$PU"
+    while :; do
+      U=$(ask "    $N address" "$U"); U="${U%/}"
+      case "$U" in http://*|https://*) ;; *) U="http://$U" ;; esac
+      CODE=$(url_code "$U$P")
+      if [ "$CODE" = 200 ]; then say "    \033[32m$N answers at $U\033[0m"; break; fi
+      if [ "$K" = a1111 ] && [ -n "$CODE" ] && [ "$CODE" != 000 ]; then
+        say "    \033[33mA1111 answers, but its API is off. Start it with --api (COMMANDLINE_ARGS in webui-user.sh),\033[0m"
+        say "    \033[33mor HMMS can only list the models, not see or switch the loaded one.\033[0m"
+        break
+      fi
+      [ -n "$CODE" ] && [ "$CODE" != 000 ] && break
+      say "    \033[33mNothing answers at $U right now.\033[0m"
+      yesno "    Use it anyway? (fine if $N isn't running right now)" y && break
+    done
+    MD=""
+    if [ -n "$SUB" ]; then
+      MD=$(svc_prev $K models_dir)
+      if [ -z "$MD" ]; then
+        R=$(app_root "$LEAVES" "$MARK" | head -1 || true)
+        if [ -n "$R" ]; then MD="$R/$SUB"
+        else
+          for c in "$HOME/stable-diffusion-webui/$SUB" "$HOME/ComfyUI/$SUB" "$HOME/stable-diffusion-webui-forge/$SUB"; do
+            case "$c" in *"$SUB") [ -d "$c" ] && { MD="$c"; break; } ;; esac
+          done
+        fi
+      fi
+      while :; do
+        MD=$(ask "    $DQ (Enter to skip)" "$MD"); MD="${MD/#\~/$HOME}"
+        [ -z "$MD" ] && break
+        NM=$( (find "$MD" -maxdepth 3 -type f \( -name '*.safetensors' -o -name '*.ckpt' -o -name '*.gguf' -o -name '*.sft' \) 2>/dev/null || true) | wc -l | tr -d ' ')
+        if [ "$NM" -gt 0 ]; then say "    \033[32mFound $NM model file(s).\033[0m"; break; fi
+        say "    \033[33mNo model files in $MD\033[0m"
+        yesno "    Pick another folder?" y || break
+        MD=""
+      done
+    fi
+    SVC_ARGS+=("$K" "$N" "$U" "$MD")
+  done
+fi
+
 # ======================= files =======================
 mkdir -p "$HM"
 curl -fsSL "$RAW/server/status_server.py" -o "$HM/status_server.py"
 [ "$ENGINE" = mlx ] && curl -fsSL "$RAW/server/mlx_server_wrapped.py" -o "$HM/mlx_server_wrapped.py"
 rm -f "$HM/mlx-cmd.json"
 "$HPY" -c 'import json, sys; json.dump(sys.argv[2:], open(sys.argv[1], "w"))' "$HM/server-cmd.json" "${SRV[@]}"
+"$PYTHON_ANY" -c 'import json, sys
+a = sys.argv[2:]
+json.dump([{"kind": a[i], "name": a[i + 1], "url": a[i + 2], "models_dir": a[i + 3]} for i in range(0, len(a), 4)],
+          open(sys.argv[1], "w"), indent=1)' "$SVC_FILE" ${SVC_ARGS[@]+"${SVC_ARGS[@]}"}
 
 # ======================= take over the existing service (kept as a backup) =======================
 if [ -n "$EXISTING" ]; then

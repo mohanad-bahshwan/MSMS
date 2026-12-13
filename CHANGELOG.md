@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0
+
+- **Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill.** The server installer now asks once whether you run any of them on that computer, then sets each up: its address (checked) and, for A1111 and ComfyUI, its models folder (found from the running app when it can). Each gets its own section on the pill:
+  - **A1111 / Forge:** the checkpoint in memory; click it to load any model in the folder or unload. Shows "Generating 45%" while it works. Needs A1111 started with `--api` (the installer warns if it isn't).
+  - **ComfyUI:** the last-used checkpoint and VRAM use; click it to free VRAM. (ComfyUI loads models only when a workflow runs.)
+  - **SillyTavern:** running or not.
+  Saved in `services.json` next to the helper.
+- Installer fix: picking a wrong models folder no longer loops; Enter skips.
+
 ## 1.5.0
 
 - **"Update available" button.** The widgets (Windows and Linux) check GitHub's `VERSION` file at start and every 6 hours (and when you open the power menu, if the last check is old). When a newer version exists, a green dot appears on the power button and the power menu shows **Update available (vX)**. Click it: the widget downloads the newest widget from GitHub, checks the file is complete and valid, swaps it in and restarts every pill. Settings and positions are kept. Nothing updates without the click; otherwise the menu shows a greyed **Up to date (vX)**.

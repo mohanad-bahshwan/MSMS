@@ -305,6 +305,95 @@ if ($managed) {
 }
 if (-not $serverUrl) { $serverUrl = "http://${local}:$port" }
 
+# ======================= extra services: A1111 / Forge, ComfyUI, SillyTavern =======================
+function Url-Answers($u, $path) {
+    try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "$u$path"; return [int]$r.StatusCode }
+    catch { if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode } else { return 0 } }
+}
+function Find-AppRoot($leaves, $marker) {
+    # folder of a running app, found from its python command line, e.g. "...\venv\Scripts\python.exe launch.py"
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue)) {
+        if (-not $p.CommandLine) { continue }
+        $bases = @()
+        if ($p.ExecutablePath) {
+            $d = Split-Path $p.ExecutablePath
+            for ($j = 0; $j -lt 4 -and $d; $j++) { $bases += $d; $d = Split-Path $d }
+        }
+        foreach ($t in @(Split-Cmd $p.CommandLine)) {
+            if ($leaves -notcontains (Split-Path $t -Leaf)) { continue }
+            $cands = @(); if ([IO.Path]::IsPathRooted($t)) { $cands += $t } else { foreach ($b0 in $bases) { $cands += (Join-Path $b0 $t) } }
+            foreach ($c in $cands) {
+                $root = Split-Path $c
+                if ((Test-Path $c) -and (Test-Path (Join-Path $root $marker))) { return $root }
+            }
+        }
+    }
+    return $null
+}
+$svcPath = Join-Path $dir "services.json"
+$oldSvc = @()
+if (Test-Path $svcPath) { try { $oldSvc = @(Get-Content $svcPath -Raw | ConvertFrom-Json) } catch {} }
+$kinds = @(
+    @{ kind = "a1111"; title = "Stable Diffusion: A1111 / Forge"; name = "A1111"; url = "http://127.0.0.1:7860"; probe = "/sdapi/v1/sd-models"
+       leaves = @("launch.py", "webui.py"); marker = "webui.py"; sub = "models\Stable-diffusion"; dirq = "Folder with your Stable Diffusion models" },
+    @{ kind = "comfyui"; title = "ComfyUI"; name = "ComfyUI"; url = "http://127.0.0.1:8188"; probe = "/system_stats"
+       leaves = @("main.py"); marker = "custom_nodes"; sub = "models\checkpoints"; dirq = "Folder with your ComfyUI checkpoints" },
+    @{ kind = "sillytavern"; title = "SillyTavern"; name = "SillyTavern"; url = "http://127.0.0.1:8000"; probe = "/" }
+)
+$seen = @{}
+foreach ($k in $kinds) { $seen[$k.kind] = ((Url-Answers $k.url $k.probe) -gt 0) }
+$anyNow = ($seen.Values -contains $true) -or ($oldSvc.Count -gt 0)
+Say ""
+Say "  HMMS can also show Stable Diffusion (A1111 / Forge), ComfyUI and SillyTavern on the pill."
+$services = New-Object System.Collections.ArrayList
+if (YesNo "  Do you also run any of these on this computer: A1111 / Forge, ComfyUI or SillyTavern?" $anyNow) {
+    foreach ($k in $kinds) {
+        $prevK = @($oldSvc | Where-Object { $_.kind -eq $k.kind }) | Select-Object -First 1
+        $def = [bool]$prevK -or $seen[$k.kind]
+        $hint = ""; if ($seen[$k.kind]) { $hint = " (it's running now)" }
+        Say ""
+        if (-not (YesNo "  Add $($k.title)$hint?" $def)) { continue }
+        $u = $k.url; if ($prevK -and $prevK.url) { $u = [string]$prevK.url }
+        while ($true) {
+            $u = (Ask "    $($k.name) address" $u).TrimEnd("/")
+            if ($u -notmatch '^https?://') { $u = "http://$u" }
+            $code = Url-Answers $u $k.probe
+            if ($code -eq 200) { Say "    $($k.name) answers at $u" Green; break }
+            if ($k.kind -eq "a1111" -and $code -gt 0) {
+                Say "    A1111 answers, but its API is off. Add --api to COMMANDLINE_ARGS in webui-user.bat," Yellow
+                Say "    or HMMS can only list the models, not see or switch the loaded one." Yellow
+                break
+            }
+            if ($code -gt 0) { break }
+            Say "    Nothing answers at $u right now." Yellow
+            if (YesNo "    Use it anyway? (fine if $($k.name) isn't running right now)" $true) { break }
+        }
+        $md = ""
+        if ($k.sub) {
+            if ($prevK -and $prevK.models_dir) { $md = [string]$prevK.models_dir }
+            else {
+                $r = Find-AppRoot $k.leaves $k.marker
+                if ($r) { $md = Join-Path $r $k.sub }
+                else {
+                    foreach ($c in @((Join-Path $HOME "stable-diffusion-webui\$($k.sub)"), (Join-Path $HOME "ComfyUI\$($k.sub)"), "C:\stable-diffusion-webui\$($k.sub)", "C:\ComfyUI\$($k.sub)")) {
+                        if ((Test-Path $c) -and $c -like "*$($k.sub)") { $md = $c; break }
+                    }
+                }
+            }
+            while ($true) {
+                $md = Ask "    $($k.dirq) (Enter to skip)" $md
+                if (-not $md) { break }
+                $n = @(Get-ChildItem $md -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in ".safetensors", ".ckpt", ".gguf", ".sft" }).Count
+                if ($n -gt 0) { Say "    Found $n model file(s)." Green; break }
+                Say "    No model files in $md" Yellow
+                if (-not (YesNo "    Pick another folder?" $true)) { break }
+                $md = ""
+            }
+        }
+        [void]$services.Add([ordered]@{ kind = $k.kind; name = $k.name; url = $u; models_dir = $md })
+    }
+}
+
 # ======================= files =======================
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Stop-Helper
@@ -316,6 +405,7 @@ if ($mode -eq "router") { $cmd.Add("--models-dir"); $cmd.Add($modelsDir); $cmd.A
 else { $cmd.Add("-m"); $cmd.Add($model) }
 $cmd.Add("--host"); $cmd.Add($listen); $cmd.Add("--port"); $cmd.Add($port)
 foreach ($e in $extra) { $cmd.Add($e) }
+[IO.File]::WriteAllText($svcPath, (ConvertTo-Json -InputObject @($services.ToArray()) -Depth 3), $utf8)
 [IO.File]::WriteAllText((Join-Path $dir "server-cmd.json"), (ConvertTo-Json -InputObject ([string[]]$cmd.ToArray()) -Compress), $utf8)
 
 $settings = [ordered]@{ engine = "llamacpp"; llama = $exe; mode = $mode; model = $model; models_dir = $modelsDir; models_max = $modelsMax

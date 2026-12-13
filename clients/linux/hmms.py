@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.5.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.6.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -178,9 +178,12 @@ class Chip:
 
     def set_activity(self, a, app):   # [ACTIVITY]
         phase = a.get("phase", "idle") if (a and self.state == "live") else "idle"
+        word = "Reading"
+        if phase == "generating":         # A1111 / ComfyUI making an image: shown like reading
+            phase, word = "reading", "Generating"
         if phase == "reading":
             p = a.get("progress")
-            self.act_text = f"Reading {int(float(p) * 100)}%" if p is not None else "Reading…"
+            self.act_text = f"{word} {int(float(p) * 100)}%" if p is not None else f"{word}…"
             app.any_reading = True
         elif phase == "writing":
             self.act_text = f"{round(float(a.get('tps') or 0))} t/s"
@@ -233,6 +236,25 @@ class Chip:
         if self.act_text:
             x += 7 + w.text.width(cr, self.act_text, 10.5, "bold")
         return x + 12
+
+def svc_label(v):
+    """What a service chip says: the model in memory, the one loading, or the service state."""
+    if v.get("kind") == "sillytavern":
+        return "running" if v.get("up") else "offline"
+    if not v.get("up"):
+        return "offline"
+    mid = v.get("loading") or v.get("current")
+    if not mid:
+        return "idle" if v.get("kind") == "comfyui" else "no model"
+    hit = next((m for m in v.get("models") or [] if m["id"] == mid), None)
+    return hit["short"] if hit else re.split(r"[\\/]", mid)[-1]
+
+
+def svc_model(v, i):
+    st = v.get("state") if v.get("state") in PALETTE else "unknown"
+    full = v.get("loading") or v.get("current") or svc_label(v)
+    return {"id": f"svc:{i}", "name": full, "short": svc_label(v), "state": st, "fits": True, "svc": i}
+
 
 def vtuple(v):
     try:
@@ -302,6 +324,8 @@ class Widget:
         s = self.last
         models = [m for m in (s["models"] if s else []) if m["id"] not in self.cfg["hidden"]]
         order = "<offline>" if s is None else ("<empty>" if not models else "|".join(m["id"] for m in models))
+        svcs = (s.get("services") or []) if s else []
+        order += "".join(f"||svc{i}={v.get('name')}" for i, v in enumerate(svcs))
         if order != self.order:
             self.order, old, self.chips = order, self.chips, {}
             if s is None:
@@ -311,11 +335,20 @@ class Widget:
             else:
                 for m in models:
                     self.chips[m["id"]] = old.get(m["id"]) or Chip(m)
+            for i, v in enumerate(svcs):
+                self.chips[f"svc:{i}"] = old.get(f"svc:{i}") or Chip(svc_model(v, i))
         self.any_loading = self.any_reading = False
         self.rev_bucket = 0
+        for i, v in enumerate(svcs):
+            c = self.chips.get(f"svc:{i}")
+            if c:
+                c.update(svc_model(v, i), self, now)
+                if ACTIVITY:
+                    c.set_activity(v.get("activity"), self)
         if s is None or not models:
             for c in self.chips.values():
-                c.update(dict(c.model, state="unknown"), self, now)
+                if not c.id.startswith("svc:"):
+                    c.update(dict(c.model, state="unknown"), self, now)
             return
         for m in models:
             self.chips[m["id"]].update(m, self, now)
@@ -340,6 +373,9 @@ class Widget:
         self.hover_info = False
 
     def hover_text(self, m):
+        if "svc" in m:              # A1111 / ComfyUI / SillyTavern chip
+            v = ((self.last or {}).get("services") or [{}] * (m["svc"] + 1))[m["svc"]]
+            return f"{v.get('name', '')}{DOT}{m['name']}" + (f"{DOT}{v['info']}" if v.get("info") else "")
         t = f"{m.get('name', m['id'])}{DOT}{PALETTE[m['state']]['label']}{DOT}{m.get('size_gb', '?')} GB"
         return t + (DOT + "too big" if not m.get("fits", True) else "")
 
@@ -398,7 +434,14 @@ class Widget:
         bw = 10 + self.text.width(cr, self.label(), 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
         items.append(("brand", None, x, bw)); x += bw
         items.append(("div", None, x + 2, 1)); x += 9
+        svcs = (self.last or {}).get("services") or []
         for c in self.chips.values():
+            if c.id.startswith("svc:"):
+                i = int(c.id[4:])
+                name = svcs[i].get("name", "") if i < len(svcs) else ""
+                items.append(("div", None, x + 4, 1)); x += 11
+                lw = self.text.width(cr, name, 10.5, "bold")
+                items.append(("svclabel", name, x, lw)); x += lw + 4
             w = c.width(self, cr)
             items.append(("chip", c.id, x + 1, w)); x += w + 2
         items.append(("div", None, x + 4, 1)); x += 9
@@ -459,6 +502,8 @@ class Widget:
                 self.regions.append(("brand", None, x, y0, iw, 40))
             elif kind == "div":
                 cr.set_source_rgba(1, 1, 1, 0.12); cr.rectangle(x, y0 + 8, 1, 24); cr.fill()
+            elif kind == "svclabel":
+                self.text.draw(cr, cid, x, cy, 10.5, "bold", (1, 1, 1, 0.45))
             elif kind == "chip":
                 self.draw_chip(cr, self.chips[cid], x, y0 + 5, iw, now)
                 self.regions.append(("chip", cid, x, y0 + 5, iw, 30))
@@ -934,6 +979,8 @@ class Shell:
         w, cid = self.w, r[1]
         if cid.startswith("<"):
             return self.power_menu(ev, r)
+        if cid.startswith("svc:"):
+            return self.svc_menu(int(cid[4:]), ev, r)
         c = w.chips.get(cid)
         if not c or w.last is None:
             if c:
@@ -974,6 +1021,63 @@ class Shell:
             w.cfg["hidden"] = list(w.cfg["hidden"]) + [cid]; w.save(); w.order = None; w.on_status(w.last, time.time())
         self._item(menu, "Hide from pill", hide)
         self._popup(menu, ev, r)
+
+    def svc_menu(self, i, ev, r):
+        svcs = (self.w.last or {}).get("services") or []
+        if i >= len(svcs):
+            return
+        v, esc = svcs[i], html.escape
+        line = "RUNNING" if v.get("up") else "OFFLINE"
+        col = "#7CFFA4" if v.get("up") else "#999999"
+        if v.get("info"):
+            line += f"   ·   {v['info']}"
+        head = f"<b>{esc(v.get('name', ''))}</b>\n<span size='small' weight='bold' foreground='{col}'>{esc(line)}</span>"
+        if v.get("message"):
+            head += f"\n<span size='small' foreground='#FFC94D'>{esc(v['message'])}</span>"
+        menu = self._menu()
+        self._item(menu, head, header=True)
+        if v.get("kind") != "sillytavern":
+            self._sep(menu)
+            if v.get("can_unload") and (v.get("current") or v.get("kind") == "comfyui"):
+                txt = "Free VRAM (unload models)" if v.get("kind") == "comfyui" else "Unload model"
+                self._item(menu, f"<span foreground='#FF8A8E'>{txt}</span>", lambda: self.svc_action(i, "unload"))
+                self._sep(menu)
+            if v.get("kind") == "comfyui":
+                self._item(menu, "<span foreground='#999999'>ComfyUI loads a model when a workflow runs</span>", sensitive=False)
+            models = v.get("models") or []
+            for m in models[:25]:
+                nm = esc(m.get("short") or m["id"])
+                if m["state"] == "live":
+                    self._item(menu, f"<span foreground='#7CFFA4'>● {nm}   (in memory)</span>", sensitive=False)
+                elif m["state"] == "loading":
+                    self._item(menu, f"<span foreground='#6FB8FF'>{nm}   loading…</span>", sensitive=False)
+                elif v.get("can_load") and not v.get("loading"):
+                    self._item(menu, f"Load {nm}", lambda mid=m["id"]: self.svc_action(i, "load", mid))
+                else:
+                    self._item(menu, f"<span foreground='#999999'>{nm}</span>", sensitive=False)
+            if len(models) > 25:
+                self._item(menu, f"<span foreground='#999999'>…and {len(models) - 25} more</span>", sensitive=False)
+            if not models:
+                self._item(menu, "<span foreground='#999999'>No models found</span>", sensitive=False)
+        self._popup(menu, ev, r)
+
+    def svc_action(self, i, op, model=None):
+        def run():
+            url = f"{BASE}/action/svc?i={i}&op={op}" + (f"&model={urllib.parse.quote(model)}" if model else "")
+            req = urllib.request.Request(url, data=b"", method="POST", headers={"X-ModelState": "1"})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    body = json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                try:
+                    body = json.loads(e.read())
+                except Exception:
+                    body = {"ok": False, "message": f"Error {e.code}"}
+            except Exception:
+                body = {"ok": False, "message": "Couldn't reach the HMMS helper"}
+            msg = body.get("message", "")
+            self.GLib.idle_add(lambda: (self.w.toast(msg + ("…" if body.get("ok") else ""), "warn" if body.get("ok") else "err"), False)[1])
+        threading.Thread(target=run, daemon=True).start()
 
     def power_menu(self, ev, r=None):
         w = self.w
@@ -1184,6 +1288,15 @@ def render_test(path):
            "state": "dead", "progress": None, "size_gb": 3.4, "fits": True}]
     frames.append(frame("llama.cpp (router mode: several models live at once)",
                         dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
+    svcs = [{"kind": "a1111", "name": "A1111", "up": True, "state": "live", "current": "sdxl-base.safetensors [abc]",
+             "loading": None, "models": [{"id": "sdxl-base.safetensors [abc]", "short": "sdxl-base", "state": "live"}],
+             "activity": {"phase": "generating", "progress": 0.45}, "info": ""},
+            {"kind": "comfyui", "name": "ComfyUI", "up": True, "state": "dead", "current": None, "loading": None,
+             "models": [{"id": "flux-dev.safetensors", "short": "flux-dev", "state": "dead"}], "activity": {"phase": "idle"}, "info": ""},
+            {"kind": "sillytavern", "name": "SillyTavern", "up": True, "state": "live", "current": None, "loading": None,
+             "models": [], "activity": {"phase": "idle"}, "info": ""}]
+    w.order = None
+    frames.append(frame("A1111 / ComfyUI / SillyTavern sections", dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False, services=svcs), t_extra=0.4))
     w.name = "RTX"; w.order = None
     frames.append(frame("several servers (1,2): each gets its own pill, named", dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
     w.name = ""; w.order = None
