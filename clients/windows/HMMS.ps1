@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.12"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.13"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -584,10 +584,7 @@ function Set-Activity($chip, $a) {
         } else { $chip.act.Text = "$word..." }
         $chip.act.Foreground = B "#FF7FC4FF"; $chip.act.Visibility = "Visible"   # revving = blue
         if ($chip.actPhase -ne "reading") {
-            $sw = [System.Windows.Media.Animation.DoubleAnimation]::new(-1, 1, (Dur 1100))
-            $sw.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-            $chip.sweepMove.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $sw)
-            Animate-Double $chip.sweep $op 1 250
+            # (no light sweeping across the pill while revving: the filling light and the % say it)
             Set-BarColor $chip "#3FA0FF"
             Animate-Double $chip.bar $op 1 200
             $chip.fx.BeginAnimation($fxOp, $null)
