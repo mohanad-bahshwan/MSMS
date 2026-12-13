@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.11.12"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.11.13"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
 # limit) and fetch files by that commit (can't be stale)
@@ -240,7 +240,7 @@ class Chip:
         self.bar_col = approach_c(self.bar_col, col, dt, 8)
         if self.act == "reading":
             self.sweep_t += dt / 1.1
-        self.sweep_alpha = approach(self.sweep_alpha, 1.0 if self.act == "reading" else 0.0, dt, 6)
+        self.sweep_alpha = 0.0      # no light sweeping across the pill while revving
         self.hover = approach(self.hover, 0.08 if self.hovering else 0.0, dt, 14)
         self.appear = approach(self.appear, 1.0, dt, 7)
 

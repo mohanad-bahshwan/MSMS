@@ -34,7 +34,7 @@ import json, os, re, signal, subprocess, sys, threading, time, urllib.parse, url
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HELPER_VERSION = "1.11.12"   # the widget's "Update available" also updates the helper when GitHub has a newer VERSION
+HELPER_VERSION = "1.11.13"   # the widget's "Update available" also updates the helper when GitHub has a newer VERSION
 REPO_RAW = os.environ.get("HMMS_REPO_RAW", "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main")
 HOST = os.environ.get("HMMS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("HMMS_PORT", "8090"))
