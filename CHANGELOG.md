@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.8
+
+- **Checks for updates by itself every 5 minutes** (was once an hour), so the update dot appears without opening any menu.
+
 ## 1.11.7
 
 - **Activity text moved under the name, in tiny type.** "Reading 64%" / "31 t/s" no longer sit next to the model or server name, so they never widen a pill or the widget.
