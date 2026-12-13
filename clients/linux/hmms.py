@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.12.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.12.1"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
 # limit) and fetch files by that commit (can't be stale)
@@ -127,7 +127,7 @@ class Text:
         lay = PangoCairo.create_layout(cr)
         fd = Pango.FontDescription.from_string("Sans")
         fd.set_absolute_size(px * Pango.SCALE)
-        fd.set_weight({"bold": Pango.Weight.BOLD, "semibold": Pango.Weight.SEMIBOLD}.get(weight, Pango.Weight.NORMAL))
+        fd.set_weight({"bold": Pango.Weight.BOLD, "semibold": Pango.Weight.SEMIBOLD, "black": Pango.Weight.HEAVY}.get(weight, Pango.Weight.NORMAL))
         lay.set_font_description(fd)
         lay.set_text(text, -1)
         return lay
@@ -135,7 +135,7 @@ class Text:
     def _toy(self, cr, px, weight):
         import cairo
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL,
-                            cairo.FONT_WEIGHT_BOLD if weight in ("bold", "semibold") else cairo.FONT_WEIGHT_NORMAL)
+                            cairo.FONT_WEIGHT_BOLD if weight in ("bold", "semibold", "black") else cairo.FONT_WEIGHT_NORMAL)
         cr.set_font_size(px)
 
     def width(self, cr, text, px, weight="normal"):
@@ -150,10 +150,18 @@ class Text:
         cr.set_source_rgba(*rgba)
         self._draw(cr, text, x, yc, px, weight)
 
-    def draw_src(self, cr, text, x, yc, px, weight, src):
-        """Like draw, painted with a cairo source (a gradient)."""
-        cr.set_source(src)
-        self._draw(cr, text, x, yc, px, weight)
+    def path(self, cr, text, x, yc, px, weight):
+        """Add the text's outline to the current path (vertically centred on yc, like draw)."""
+        if self.pango:
+            lay = self._layout(cr, text, px, weight)
+            w, h = lay.get_pixel_size()
+            cr.move_to(x, yc - h / 2)
+            self.pango[1].layout_path(cr, lay)
+        else:
+            self._toy(cr, px, weight)
+            fe = cr.font_extents()
+            cr.move_to(x, yc + (fe[0] - fe[1]) / 2)
+            cr.text_path(text)
 
     def _draw(self, cr, text, x, yc, px, weight):
         if self.pango:
@@ -876,33 +884,38 @@ class Widget:
         cr.save(); cr.rectangle(x0, y0, pw, self.mem_h + 2); cr.clip()
         fade = min(1.0, self.mem_h / (MEM_ROW * len(pools) + 4))
         cr.set_source_rgba(1, 1, 1, 0.06 * fade); cr.rectangle(x0 + 14, y0, pw - 28, 1); cr.fill()
-        LOGO = (("M", "#FFB340", "#D97F00", 1.0), ("S", "#FFB340", "#D97F00", 1.0),
-                ("M", "#5AB0FF", "#0A6CDB", 0.62), ("S", "#5AB0FF", "#0A6CDB", 0.62))
-        logow = sum(self.text.width(cr, l[0], 12, "bold") for l in LOGO)
+        # the MSMS logo: letters as little memory gauges, pulled tight so they interlock. The first "MS" is full of
+        # the ready green, the second "MS" half full of the revving blue; each letter cuts a thin gap (the pill's
+        # colour) into the one it overlaps
+        LOGO = (("M", "#5BE584", "#1E9E4A", 1.0), ("S", "#5BE584", "#1E9E4A", 1.0),
+                ("M", "#6CB8FF", "#0A6CDB", 0.55), ("S", "#6CB8FF", "#0A6CDB", 0.55))
+        LPX, LTRACK = 13, -0.10 * 13
+        logow = sum(self.text.width(cr, l[0], LPX, "black") for l in LOGO) + LTRACK * (len(LOGO) - 1)
         labw = max([logow] + [self.text.width(cr, self.mem_label(p), 9, "bold") for p in pools[1:]])
         rtexts = [f"{p['used'] / GB_:.1f} / {p['total'] / GB_:.0f} GB" for p in pools]
         rw = max(self.text.width(cr, t, 10, "semibold") for t in rtexts)
         for pi, p in enumerate(pools):
             cy = y0 + 4 + MEM_ROW * pi + MEM_ROW / 2
             if pi == 0:
-                # the MSMS logo: letters as little memory gauges. "MS" full of orange (model), the second "MS" half
-                # full of blue (context), the rest of those letters faint: memory filling up, spelled in the name
                 lx_ = x0 + 16
                 for ch, c1, c2, lvl in LOGO:
-                    cw = self.text.width(cr, ch, 12, "bold")
-                    top, bot = cy - 4.6, cy + 4.6           # ~ the capitals' height at 12 px
-                    cut = bot - (bot - top) * lvl
+                    cr.new_path(); self.text.path(cr, ch, lx_, cy, LPX, "black")
+                    x1, y1, x2, y2 = cr.path_extents()
+                    cr.set_source_rgba(0.09, 0.094, 0.106, fade); cr.set_line_width(0.06 * LPX * 2)
+                    cr.set_line_join(cairo.LINE_JOIN_ROUND); cr.stroke_preserve()          # the gap into the letter before
                     a1, a2 = hexc(c1), hexc(c2)
-                    g = cairo.LinearGradient(0, top, 0, bot)
+                    g = cairo.LinearGradient(0, y1, 0, y2)
                     if lvl < 1:
-                        g.add_color_stop_rgba(0, 1, 1, 1, 0.22 * fade); g.add_color_stop_rgba((cut - top) / (bot - top), 1, 1, 1, 0.22 * fade)
-                        g.add_color_stop_rgba((cut - top) / (bot - top), 1, 1, 1, 0.9 * fade)
-                        g.add_color_stop_rgba((cut - top + 0.8) / (bot - top), a1[0], a1[1], a1[2], fade)
+                        cut = 1 - lvl
+                        g.add_color_stop_rgba(0, 1, 1, 1, 0.18 * fade); g.add_color_stop_rgba(cut, 1, 1, 1, 0.18 * fade)
+                        g.add_color_stop_rgba(cut, 1, 1, 1, 0.85 * fade); g.add_color_stop_rgba(cut + 0.07, 1, 1, 1, 0.85 * fade)
+                        g.add_color_stop_rgba(cut + 0.07, a1[0], a1[1], a1[2], fade)
                     else:
                         g.add_color_stop_rgba(0, a1[0], a1[1], a1[2], fade)
                     g.add_color_stop_rgba(1, a2[0], a2[1], a2[2], fade)
-                    self.text.draw_src(cr, ch, lx_, cy, 12, "bold", g)
-                    lx_ += cw
+                    cr.set_source(g); cr.fill_preserve()
+                    cr.set_line_width(0.75); cr.stroke()     # a touch heavier: Linux fonts rarely have a Black weight
+                    lx_ += self.text.width(cr, ch, LPX, "black") + LTRACK
             else:
                 self.text.draw(cr, self.mem_label(p), x0 + 16, cy, 9, "bold", (1, 1, 1, 0.42 * fade))
             bx, bw, bh = x0 + 16 + labw + 10, pw - 32 - labw - 10 - rw - 10, 14

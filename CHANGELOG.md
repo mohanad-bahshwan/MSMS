@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.1
+
+- **Logo: green and blue, tight and interlocked.** The first "MS" is full of the ready green, the second "MS" half full of the revving blue. The letters are pulled together so they overlap, each cutting a thin gap into the one before it. Drawn as letter outlines, so the half-full line sits exactly halfway up.
+
 ## 1.12.0
 
 - **MSMS logo.** The memory bar's label is now the MSMS logo: letters as little memory gauges, the first "MS" full of orange (model weights), the second "MS" half full of blue (context).
