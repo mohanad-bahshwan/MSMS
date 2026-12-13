@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B1D24"/>
+      <stop offset="1" stop-color="#121318"/>
+    </linearGradient>
+    <linearGradient id="scr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A3346"/>
+      <stop offset="1" stop-color="#1C2230"/>
+    </linearGradient>
+    <radialGradient id="g" cx="0.4" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#D8FFE2"/>
+      <stop offset="0.45" stop-color="#2EE36A"/>
+      <stop offset="1" stop-color="#0A6A2B"/>
+    </radialGradient>
+    <radialGradient id="r" cx="0.4" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#FFC2C2"/>
+      <stop offset="0.45" stop-color="#F0353A"/>
+      <stop offset="1" stop-color="#6E0B0E"/>
+    </radialGradient>
+    <marker id="ah" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L14,7 L0,14 z" fill="#8FB8FF"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="720" rx="24" fill="url(#bg)"/>
+  <text x="600" y="58" text-anchor="middle" font-size="30" font-weight="700" fill="#FFFFFF">Where do I run each command?</text>
+  <text x="600" y="92" text-anchor="middle" font-size="18" fill="#A9B0BF">Two computers? Run <tspan fill="#FFC94D" font-weight="700">Step 1</tspan> on the one with your models and <tspan fill="#7CFFA4" font-weight="700">Step 2</tspan> on the one with Hermes.</text>
+
+  <!-- ===== Computer 1 ===== -->
+  <g transform="translate(70,130)">
+    <rect x="0" y="0" width="440" height="270" rx="16" fill="#0D0F14" stroke="#FFC94D" stroke-width="3"/>
+    <rect x="16" y="16" width="408" height="238" rx="8" fill="url(#scr)"/>
+    <rect x="190" y="270" width="60" height="40" fill="#2C2F38"/>
+    <rect x="130" y="308" width="180" height="14" rx="7" fill="#2C2F38"/>
+    <rect x="36" y="36" width="130" height="34" rx="17" fill="#FFC94D"/>
+    <text x="101" y="60" text-anchor="middle" font-size="19" font-weight="800" fill="#1B1D24">STEP 1</text>
+    <text x="36" y="108" font-size="24" font-weight="700" fill="#FFFFFF">Computer with your models</text>
+    <text x="36" y="138" font-size="17" fill="#C9CFDB">runs llama.cpp or MLX (your GPU box)</text>
+    <g font-family="Consolas, Menlo, monospace" font-size="15">
+      <rect x="36" y="160" width="368" height="72" rx="8" fill="#0B0D12"/>
+      <text x="50" y="186" fill="#FFC94D">Install the HMMS helper:</text>
+      <text x="50" y="214" fill="#E6E6E6">.../HMMS/main/<tspan fill="#FFC94D" font-weight="700">server</tspan>/install...</text>
+    </g>
+  </g>
+  <text x="290" y="490" text-anchor="middle" font-size="16" fill="#A9B0BF">Windows: <tspan font-family="Consolas, Menlo, monospace" fill="#E6E6E6">server/install.ps1</tspan></text>
+  <text x="290" y="516" text-anchor="middle" font-size="16" fill="#A9B0BF">Mac/Linux: <tspan font-family="Consolas, Menlo, monospace" fill="#E6E6E6">server/install.sh</tspan></text>
+  <text x="290" y="546" text-anchor="middle" font-size="15" font-style="italic" fill="#FFC94D">Already have llama.cpp? Still run it: it adds the helper, keeps your setup.</text>
+
+  <!-- ===== Computer 2 ===== -->
+  <g transform="translate(690,130)">
+    <rect x="0" y="0" width="440" height="270" rx="16" fill="#0D0F14" stroke="#7CFFA4" stroke-width="3"/>
+    <rect x="16" y="16" width="408" height="238" rx="8" fill="url(#scr)"/>
+    <rect x="190" y="270" width="60" height="40" fill="#2C2F38"/>
+    <rect x="130" y="308" width="180" height="14" rx="7" fill="#2C2F38"/>
+    <rect x="36" y="36" width="130" height="34" rx="17" fill="#7CFFA4"/>
+    <text x="101" y="60" text-anchor="middle" font-size="19" font-weight="800" fill="#1B1D24">STEP 2</text>
+    <!-- the pill on this screen -->
+    <rect x="186" y="34" width="222" height="38" rx="19" fill="#17181D" stroke="#FFFFFF" stroke-opacity="0.25" stroke-width="1"/>
+    <text x="202" y="58" font-size="12" font-weight="700" fill="#8A8F9A">llama.cpp</text>
+    <circle cx="276" cy="53" r="7" fill="url(#g)"/>
+    <text x="288" y="58" font-size="14" fill="#FFFFFF">Qwen3</text>
+    <circle cx="350" cy="53" r="7" fill="url(#r)"/>
+    <text x="362" y="58" font-size="14" fill="#A9B0BF">Llama</text>
+    <text x="36" y="108" font-size="24" font-weight="700" fill="#FFFFFF">Computer with Hermes</text>
+    <text x="36" y="138" font-size="17" fill="#C9CFDB">where you chat; the pill shows up here</text>
+    <g font-family="Consolas, Menlo, monospace" font-size="15">
+      <rect x="36" y="160" width="368" height="72" rx="8" fill="#0B0D12"/>
+      <text x="50" y="186" fill="#7CFFA4">Install the widget (the pill):</text>
+      <text x="50" y="214" fill="#E6E6E6">.../HMMS/main/<tspan fill="#7CFFA4" font-weight="700">clients</tspan>/.../install...</text>
+    </g>
+  </g>
+  <text x="910" y="490" text-anchor="middle" font-size="16" fill="#A9B0BF">Windows: <tspan font-family="Consolas, Menlo, monospace" fill="#E6E6E6">clients/windows/install.ps1</tspan></text>
+  <text x="910" y="516" text-anchor="middle" font-size="16" fill="#A9B0BF">Linux: <tspan font-family="Consolas, Menlo, monospace" fill="#E6E6E6">clients/linux/install.sh</tspan></text>
+
+  <!-- ===== network ===== -->
+  <line x1="530" y1="265" x2="672" y2="265" stroke="#8FB8FF" stroke-width="4" stroke-dasharray="10 7" marker-end="url(#ah)"/>
+  <line x1="670" y1="265" x2="528" y2="265" stroke="#8FB8FF" stroke-width="4" stroke-dasharray="10 7" marker-end="url(#ah)"/>
+  <text x="600" y="240" text-anchor="middle" font-size="15" font-weight="700" fill="#8FB8FF">your network</text>
+  <text x="600" y="300" text-anchor="middle" font-size="14" fill="#8FB8FF">Tailscale or</text>
+  <text x="600" y="320" text-anchor="middle" font-size="14" fill="#8FB8FF">home Wi-Fi / LAN</text>
+
+  <!-- ===== order + same computer ===== -->
+  <rect x="70" y="580" width="1060" height="114" rx="14" fill="#1E2129" stroke="#2F3340"/>
+  <text x="100" y="618" font-size="19" font-weight="700" fill="#FFFFFF">Order: <tspan fill="#FFC94D">Step 1 first</tspan>, then <tspan fill="#7CFFA4">Step 2</tspan>.  Both are needed, once each.</text>
+  <text x="100" y="652" font-size="17" fill="#C9CFDB">Models and Hermes on the <tspan font-weight="700" fill="#FFFFFF">same computer</tspan>? Run Step 1 and Step 2 on that one computer.</text>
+  <text x="100" y="678" font-size="17" fill="#C9CFDB">Several model computers? Run Step 1 on each of them; in Step 2 pick them all, e.g. <tspan font-family="Consolas, Menlo, monospace" fill="#FFFFFF">1,3</tspan></text>
+</svg>

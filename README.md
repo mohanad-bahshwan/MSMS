@@ -25,6 +25,8 @@ The server and the widget can be on the same machine or on different ones.
 
 ## Quick start
 
+<p align="center"><img src="docs/where-to-run.svg" alt="Step 1 runs on the computer with your models (llama.cpp or MLX); Step 2 runs on the computer with Hermes, where the pill shows up" width="900"></p>
+
 **What you need first:**
 1. **A machine that runs your models** with MLX (`mlx-lm`) or llama.cpp (`llama-server`). HMMS shows the models on this machine. The installers can install either one for you.
 2. **A private network between your PC and that machine**, e.g. [Tailscale](https://tailscale.com) or the same home network. If they're the same machine, there's nothing to set up.
