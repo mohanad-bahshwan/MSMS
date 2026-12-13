@@ -420,6 +420,295 @@ def start_action(kind, model_id=None):
         threading.Thread(target=_run_cmd, args=(kind, fn, done), daemon=True).start()
         return 202, True, msg
 
+# ---------- memory gauge ----------
+# What the widget's memory bar shows: the host's real memory (RAM, or unified memory on Apple Silicon, plus
+# NVIDIA GPU memory if there is a card), split into System (the OS, browser, everything not AI), each model's
+# weights, its context (the KV cache: chats, thinking, documents), MLX's reusable cache, and A1111 / ComfyUI /
+# SillyTavern. Refreshed in the background every couple of seconds.
+MLXMEM = os.path.join(HERE, "mlxmem.json")
+MEMSNAP = {"pools": [], "ts": 0}
+MEM_HINT = {"ids": [], "sizes": {}}     # the engine's model ids and file sizes, from the last status()
+
+def host_ram():
+    """(total, used) bytes, counted like the OS's own monitor: cached files don't count as used."""
+    try:
+        if sys.platform == "darwin":
+            total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip())
+            out = subprocess.check_output(["vm_stat"], text=True)
+            page = int(re.search(r"page size of (\d+)", out).group(1))
+            v = {}
+            for line in out.splitlines()[1:]:
+                k, _, n = line.partition(":")
+                n = n.strip().rstrip(".")
+                if n.isdigit():
+                    v[k.strip()] = int(n)
+            if "Anonymous pages" in v:      # Activity Monitor's "Memory Used": app memory + wired + compressed
+                used = v["Anonymous pages"] - v.get("Pages purgeable", 0)
+            else:
+                used = v.get("Pages active", 0)
+            used += v.get("Pages wired down", 0) + v.get("Pages occupied by compressor", 0)
+            return total, used * page
+        if WINDOWS:
+            import ctypes
+            class MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            m = MS(); m.dwLength = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return m.ullTotalPhys, m.ullTotalPhys - m.ullAvailPhys
+        v = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, _, n = line.partition(":")
+                v[k] = int(n.split()[0]) * 1024
+        return v["MemTotal"], v["MemTotal"] - v.get("MemAvailable", v.get("MemFree", 0))
+    except Exception:
+        return 0, 0
+
+def mac_footprint(pid):
+    """A process's real memory on macOS (what Activity Monitor shows). RSS misses GPU (Metal) memory,
+    which is where MLX and llama.cpp keep the model."""
+    try:
+        out = subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
+        m = re.search(r"phys_footprint:\s*([\d.]+)\s*([KMG]?B)", out)
+        if m:
+            return int(float(m.group(1)) * {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}[m.group(2)])
+    except Exception:
+        pass
+    return 0
+
+def ai_kind(cmd):
+    c = cmd.lower().replace("\\", "/")
+    if "status_server.py" in c or "hmms.py" in c or "hmms.ps1" in c:
+        return None
+    if "llama-server" in c:
+        return "llama"
+    if "mlx_server_wrapped" in c or "mlx_lm.server" in c or "mlx_lm/server" in c:
+        return "mlx"
+    if "comfyui" in c or ("comfy" in c and "main.py" in c):
+        return "comfyui"
+    if "stable-diffusion-webui" in c or "webui.py" in c or "launch.py" in c or "forge" in c or "webui-user" in c:
+        return "a1111"
+    if "sillytavern" in c or ("node" in c and "server.js" in c):
+        return "sillytavern"
+    return None
+
+def scan_procs():
+    """({pid: (ram_bytes, cmdline)} of AI processes, {pid: gpu_bytes} where the OS reports it)."""
+    procs, gpu = {}, {}
+    try:
+        if WINDOWS:
+            ps = ("$p = Get-CimInstance Win32_Process -Filter \"Name like 'llama%' or Name like 'python%' or Name like 'node%' or Name like 'mlx%'\" | "
+                  "Select-Object ProcessId,WorkingSetSize,CommandLine; $g = @(); "
+                  "try { $g = (Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage' -ErrorAction Stop).CounterSamples | "
+                  "Where-Object { $_.CookedValue -gt 0 } | ForEach-Object { @{ i = $_.InstanceName; v = [int64]$_.CookedValue } } } catch {}; "
+                  "@{ p = @($p); g = @($g) } | ConvertTo-Json -Depth 3 -Compress")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                 timeout=20, creationflags=NOWINDOW).stdout
+            j = json.loads(out or "{}")
+            for e in j.get("p") or []:
+                cmd = e.get("CommandLine") or ""
+                if ai_kind(cmd):
+                    procs[int(e["ProcessId"])] = (int(e.get("WorkingSetSize") or 0), cmd)
+            for e in j.get("g") or []:
+                m = re.search(r"pid_(\d+)_", e.get("i") or "")
+                if m:
+                    gpu[int(m.group(1))] = gpu.get(int(m.group(1)), 0) + int(e.get("v") or 0)
+        elif sys.platform == "darwin":
+            out = subprocess.check_output(["ps", "-axww", "-o", "pid=,rss=,command="], text=True)
+            for line in out.splitlines():
+                parts = line.split(None, 2)
+                if len(parts) == 3 and ai_kind(parts[2]):
+                    procs[int(parts[0])] = (mac_footprint(int(parts[0])) or int(parts[1]) * 1024, parts[2])
+        else:
+            for d in os.listdir("/proc"):
+                if not d.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{d}/cmdline", "rb") as f:
+                        cmd = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+                    if not cmd or not ai_kind(cmd):
+                        continue
+                    rss = 0
+                    with open(f"/proc/{d}/status") as f:
+                        for line in f:
+                            if line.startswith("VmRSS:"):
+                                rss = int(line.split()[1]) * 1024
+                    procs[int(d)] = (rss, cmd)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    if not WINDOWS:     # NVIDIA reports memory per process on Linux (on Windows it says N/A: counters above)
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            for line in out.splitlines():
+                a = [x.strip() for x in line.split(",")]
+                if len(a) == 2 and a[0].isdigit() and a[1].isdigit():
+                    gpu[int(a[0])] = gpu.get(int(a[0]), 0) + int(a[1]) * 1024 ** 2
+        except Exception:
+            pass
+    return procs, gpu
+
+def gpu_totals():
+    """(name, total, used) of the NVIDIA card(s), or None."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=5, creationflags=NOWINDOW).stdout
+        rows = [[x.strip() for x in line.split(",")] for line in out.splitlines() if line.count(",") == 2]
+        rows = [r for r in rows if r[1].isdigit() and r[2].isdigit()]
+        if not rows:
+            return None
+        name = rows[0][0].replace("NVIDIA ", "").replace("GeForce ", "")
+        if len(rows) > 1:
+            name = f"{len(rows)}× {name}" if len({r[0] for r in rows}) == 1 else f"{len(rows)} GPUs"
+        return name, sum(int(r[1]) for r in rows) * 1024 ** 2, sum(int(r[2]) for r in rows) * 1024 ** 2
+    except Exception:
+        return None
+
+def _arg(cmd, *names):
+    toks = cmd.replace("=", " ").split()
+    for i, t in enumerate(toks[:-1]):
+        if t in names:
+            return toks[i + 1].strip('"\'')
+    return ""
+
+def _llama_model(cmd):
+    """Which model a llama-server process holds: (id, file size) or (None, 0) for the router itself."""
+    path = _arg(cmd, "-m", "--model")
+    if not path:
+        alias = _arg(cmd, "-a", "--alias")
+        if not alias:
+            return None, 0
+        path = alias
+    stem = os.path.splitext(os.path.basename(path.replace("\\", "/")))[0].lower()
+    ids, sizes = MEM_HINT["ids"], MEM_HINT["sizes"]
+    best = None
+    for i in ids:
+        il = i.lower()
+        st = os.path.splitext(os.path.basename(il.replace("\\", "/")))[0]
+        if il == path.lower() or st == stem or (st and st in stem) or (stem and stem in il):
+            best = i
+            break
+    if best is None and len(ids) == 1 and not LC_ROUTER_HINT[0]:
+        best = ids[0]
+    size = sizes.get(best, 0) if best else 0
+    if not size:
+        try:
+            size = os.path.getsize(path)
+        except Exception:
+            size = 0
+    return best or os.path.basename(path), size
+
+LC_ROUTER_HINT = [False]
+
+def _svc_for(kind, cmd):
+    """The services.json entry a process belongs to (several of a kind: matched by port)."""
+    of = [(i, v) for i, v in enumerate(SERVICES) if v["kind"] == kind]
+    if not of:
+        return None, None
+    if len(of) > 1:
+        port = _arg(cmd, "--port", "--listen-port")
+        for i, v in of:
+            if port and v["url"].rstrip("/").endswith(":" + port):
+                return i, v
+        for i, v in of:      # no --port: the default one
+            if v["url"].rstrip("/").endswith((":7860", ":8188", ":8000")):
+                return i, v
+    return of[0]
+
+def memory_snapshot():
+    total, used = host_ram()
+    procs, gpu = scan_procs()
+    g = gpu_totals()
+    ram = {"id": "ram", "name": "Unified memory" if sys.platform == "darwin" else "RAM", "total": total, "buckets": []}
+    vram = {"id": "gpu", "name": f"GPU · {g[0]}", "total": g[1], "buckets": []} if g else None
+    def add(pool, key, kind, name, b, note):
+        if pool is not None and b > 16 * 1024 ** 2:
+            for x in pool["buckets"]:
+                if x["key"] == key:
+                    x["bytes"] += int(b)
+                    return
+            pool["buckets"].append({"key": key, "kind": kind, "name": name, "bytes": int(b), "note": note})
+    names = short_names(MEM_HINT["ids"]) if MEM_HINT["ids"] else {}
+    nm = lambda i: names.get(i) or short(i)
+    ctx_note = "context (KV cache): the chat, thinking, documents, everything the model is holding right now"
+    # MLX: exact figures from the wrapper
+    try:
+        mm = json.load(open(MLXMEM))
+        if time.time() - mm.get("ts", 0) < 10 and alive(mm.get("pid", 0)):
+            pool = ram if sys.platform == "darwin" or vram is None else vram
+            w, a, c = int(mm.get("weights") or 0), int(mm.get("active") or 0), int(mm.get("cache") or 0)
+            model = mm.get("model")
+            if model and w:
+                add(pool, f"w:{model}", "weights", nm(model), w, "model weights")
+            tok = mm.get("tokens") or 0
+            add(pool, f"c:{model or 'mlx'}", "context", f"{nm(model)} context" if model else "Context", max(0, a - w),
+                ctx_note + (f" · last chat ≈ {tok:,} tokens" if tok else ""))
+            add(pool, "cache:mlx", "cache", "MLX cache", c, "memory MLX keeps for reuse; it gives it back when needed")
+            rss = procs.get(int(mm["pid"]), (0, ""))[0]
+            add(ram, "rt:mlx", "runtime", "MLX runtime", rss - a - c if rss > a + c else (0 if sys.platform == "darwin" else rss),
+                "the MLX server process itself (Python, buffers)")
+            procs.pop(int(mm["pid"]), None)
+    except Exception:
+        pass
+    for pid, (rss, cmd) in procs.items():
+        kind = ai_kind(cmd)
+        v_b = gpu.get(pid, 0)
+        if kind == "llama":
+            mid, size = _llama_model(cmd)
+            if mid is None:
+                add(ram, "rt:llama", "runtime", "llama.cpp router", rss, "the llama-server router process")
+                add(vram, "rt:llama", "runtime", "llama.cpp router", v_b, "the llama-server router process")
+                continue
+            label = nm(mid) if mid in MEM_HINT["ids"] else mid
+            wv = min(size, v_b) if size else 0           # weights go to the GPU first, the rest stays in RAM
+            add(vram, f"w:{mid}", "weights", label, wv, "model weights on the GPU")
+            add(vram, f"c:{mid}", "context", f"{label} context", v_b - wv, ctx_note + " (+ compute buffers)")
+            if vram is not None and v_b:
+                add(ram, f"r:{mid}", "runtime", f"{label} (in RAM)", rss,
+                    "llama-server memory in RAM: CPU layers, file pages, buffers")
+            else:
+                wr = min(size, rss) if size else 0
+                add(ram, f"w:{mid}", "weights", label, wr, "model weights")
+                add(ram, f"c:{mid}", "context", f"{label} context", rss - wr, ctx_note + " (+ compute buffers)")
+        elif kind == "mlx":
+            add(ram, "rt:mlx", "runtime", "MLX server", rss, "the MLX server process")
+        else:
+            i, v = _svc_for(kind, cmd)
+            if v is None:
+                continue
+            note = {"a1111": "Stable Diffusion: checkpoint, VAE, buffers", "comfyui": "ComfyUI: loaded models and buffers",
+                    "sillytavern": "the SillyTavern app"}.get(kind, "")
+            add(ram, f"s:{i}", "service", v["name"], rss, note)
+            add(vram, f"s:{i}", "service", v["name"], v_b, note)
+    pools = []
+    for pool, pused in ((ram, used), (vram, g[2] if g else 0)):
+        if pool is None or not pool["total"]:
+            continue
+        ai = sum(b["bytes"] for b in pool["buckets"])
+        system = max(0, pused - ai)
+        pool["buckets"].insert(0, {"key": "system", "kind": "system",
+                                   "name": "System & apps" if pool is ram else "Other GPU use",
+                                   "bytes": system, "note": ("the OS, browser and everything else that isn't AI" if pool is ram
+                                                             else "the desktop, games, anything else using the GPU")})
+        pool["used"] = min(pool["total"], system + ai)
+        pools.append(pool)
+    return {"pools": pools, "ts": time.time()}
+
+def memory_loop():
+    global MEMSNAP
+    while True:
+        try:
+            MEMSNAP = memory_snapshot()
+        except Exception as e:
+            MEMSNAP = {"pools": [], "ts": time.time(), "error": str(e)[:200]}
+        time.sleep(5 if WINDOWS else 2)
+
 # ---------- status ----------
 
 def status():
@@ -939,6 +1228,10 @@ SERVICES = load_services()
 def with_services(st):
     if SERVICES:
         st["services"] = [svc["snap"] for svc in SERVICES]
+    MEM_HINT["ids"] = [m["id"] for m in st.get("models") or []]
+    MEM_HINT["sizes"] = {m["id"]: int((m.get("size_gb") or 0) * GB) for m in st.get("models") or []}
+    LC_ROUTER_HINT[0] = bool(st.get("router"))
+    st["memory"] = MEMSNAP
     return st
 
 
@@ -995,6 +1288,7 @@ if __name__ == "__main__":
                     pass
     if SERVICES:
         threading.Thread(target=services_loop, daemon=True).start()
+    threading.Thread(target=memory_loop, daemon=True).start()
     for attempt in range(120):              # at boot the address (e.g. Tailscale) may not exist yet
         try:
             httpd = ThreadingHTTPServer((HOST, PORT), H)

@@ -5,6 +5,8 @@ Works wherever MLX runs: Apple Silicon (Metal), Linux with NVIDIA (CUDA), Linux 
   - a size guard: a model too big for this Mac's memory is refused with an error
     instead of crashing the server with an out-of-memory error.
   - machine.json: this machine's model memory (unified memory / GPU memory / RAM) for the helper.
+  - mlxmem.json: live MLX memory, once a second: model weights (measured at load), the KV cache
+    (context: chats, thinking, documents), and MLX's reusable buffer cache. Feeds the memory gauge.
 """
 import gc, json, os, platform, subprocess, sys, threading, time
 from mlx_lm import server as S
@@ -79,6 +81,8 @@ def model_bytes(model_id):
         best = max(best, total)
     return best
 
+WEIGHTS = [0]
+
 def active_memory():
     try:
         return mx.get_active_memory()
@@ -95,6 +99,7 @@ def _load(self, model_path, adapter_path=None, draft_model_path=None):
                          f"{MEM / GB:.0f} GB (limit {LIMIT / GB:.1f} GB). Refused to avoid a crash.")
     # drop the old model first so the progress figure measures only the new one
     self.reset(); gc.collect(); mx.clear_cache()
+    WEIGHTS[0] = 0
     base = active_memory()
     stop = threading.Event()
     def sample():
@@ -109,7 +114,8 @@ def _load(self, model_path, adapter_path=None, draft_model_path=None):
         write(state="failed", model=name, error=str(e)[:300])
         raise
     stop.set(); t.join()
-    write(state="loaded", model=name, bytes=size, total=size)
+    WEIGHTS[0] = max(0, active_memory() - base)    # what this model's weights really take in memory
+    write(state="loaded", model=name, bytes=size, total=size, weights=WEIGHTS[0])
     save_desired(name)
     return result
 S.ModelProvider._load = _load
@@ -206,6 +212,28 @@ def generate(self, request, generation_args, progress_callback=None):
 S.ResponseGenerator.generate = generate
 # ---------- [/ACTIVITY] ----------
 
+# ---------- live memory for the gauge ----------
+MLXMEM = os.path.join(HERE, "mlxmem.json")
+
+def _mem_loop():
+    while True:
+        try:
+            try:
+                active, cache, peak = mx.get_active_memory(), mx.get_cache_memory(), mx.get_peak_memory()
+            except AttributeError:
+                active, cache, peak = mx.metal.get_active_memory(), mx.metal.get_cache_memory(), mx.metal.get_peak_memory()
+            with _act_lock:
+                tokens = int(_act.get("total") or 0) + int(_act.get("tokens") or 0)
+            data = {"pid": os.getpid(), "ts": time.time(), "active": active, "cache": cache, "peak": peak,
+                    "weights": WEIGHTS[0], "model": read_json(STATE).get("model"), "tokens": tokens}
+            tmp = MLXMEM + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, MLXMEM)
+        except Exception:
+            pass
+        time.sleep(1)
+
 # ---------- keep the log readable: drop the helper's once-a-second polls ----------
 _orig_log = S.APIHandler.log_message
 def log_message(self, fmt, *args):
@@ -222,5 +250,6 @@ if __name__ == "__main__":
     except Exception:
         pass
     write(state="starting", model=None)
+    threading.Thread(target=_mem_loop, daemon=True).start()
     sys.argv[0] = "mlx_lm.server"
     sys.exit(S.main())

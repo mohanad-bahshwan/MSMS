@@ -91,6 +91,22 @@ Details for each step are in [Install](#install) below.
 
 ---
 
+## Memory gauge
+
+Under the models, the pill shows the host's **real memory**: all of it, and what's using it. It reads the host's actual memory (unified memory on a Mac, RAM on a PC), and with an NVIDIA card a second bar for the GPU.
+
+![The memory gauge](docs/memory.png)
+
+- **Grey: System & apps.** The OS, your browser, everything that isn't AI.
+- **A colour per model: its weights**, and right next to it, **striped in the same colour: its context**. The context is the KV cache: the chat, the model's thinking, documents you gave it, everything it holds right now. It grows as the chat gets longer, and the stripes drift to show it.
+- **Blue stripes: MLX cache**, memory MLX keeps for reuse and gives back when needed.
+- **Orange / purple / pink: A1111, ComfyUI, SillyTavern.**
+- **The dark rest is free.** The figure on the right turns amber above 80% and red above 90%, and the end of the bar pulses.
+
+**Hover** any piece to see what it is, its size and its share. **Click** the bar for the full breakdown. Turn it off or on from the power menu ("Hide memory gauge").
+
+Where the numbers come from: MLX reports its weights, context and cache directly. For llama.cpp, A1111 and ComfyUI the helper measures their processes (on a GPU, their GPU memory too); a model's weights are its file size, and the rest of what that process uses is its context and buffers. System is everything the OS counts as used minus the AI parts.
+
 ## How it works
 
 ```

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.0
+
+- **Memory gauge.** The pill shows the host's real memory and what's using it, in one bar: System & apps, each model's weights and its context (KV cache: chats, thinking, documents; striped, same colour as its model), the MLX cache, and A1111 / ComfyUI / SillyTavern. With an NVIDIA card there's a second bar for GPU memory. Hover a piece for its size and share, click the bar for the full breakdown; amber above 80%, red and pulsing above 90%. Toggle it in the power menu.
+- The helper measures it: the host's used / total memory (counted like Activity Monitor / Task Manager), each AI process's memory (its real footprint on macOS, GPU memory per process on NVIDIA), and, for MLX, exact weights / context / cache from the MLX wrapper.
+- Needs the new helper: re-run the Step 1 line on the model machine. The widget updates with the Update available button.
+
 ## 1.8.2
 
 - **"Update available" shows up right away.** Opening the menu checks GitHub every time (unless it checked in the last 30 seconds) and the row changes from "Checking for updates…" to "Update available" while the menu is open. Before, the menu was drawn before the answer came back and only re-checked after 10 minutes, so it could keep saying "Up to date". The background check now runs hourly instead of every 6 hours.

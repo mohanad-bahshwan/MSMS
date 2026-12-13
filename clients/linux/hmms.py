@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.8.2"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.9.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
@@ -27,7 +27,7 @@ CFG_PATH = os.path.join(CFG_DIR, "config.json")
 # Several model servers: config "servers": [{"url": ..., "name": ...}, ...]. The first runs in this process,
 # each other one in its own process (--slot N) with its own pill, stacked below the first.
 SLOT = 0
-STATE_KEYS = ("hidden", "x", "y", "collapsed")
+STATE_KEYS = ("hidden", "x", "y", "collapsed", "expanded", "memory")
 
 
 def servers_of(cfg):
@@ -62,6 +62,12 @@ GLOW_AMT = {"live": 0.95, "loading": 0.95, "dead": 0.55, "unknown": 0.0, "idle":
 REV_MS = [720, 520, 360, 240, 150]          # rev-up pulse per fifth of the load: idle -> redline
 BLUE, MINT, GREEN, BLACK = hexc("#3FA0FF"), hexc("#6FF5C8"), hexc("#33FF77"), hexc("#000000")
 DOT = "  ·  "
+# memory gauge: one colour per kind of memory; a model's weights and context share its colour
+MEM_COL = {"system": "#8B93A1", "runtime": "#5B6675", "cache": "#4F7CAC",
+           "a1111": "#FF8A3D", "comfyui": "#BF5AF2", "sillytavern": "#FF4F7B"}
+MODEL_HUES = ["#30D158", "#64D2FF", "#FFD60A", "#2DD4BF", "#A3E635", "#5E9BFF"]
+MEM_ROW = 20
+GB_ = 1024 ** 3
 
 # ---------- small math ----------
 def lerp(a, b, t): return a + (b - a) * t
@@ -296,6 +302,9 @@ class Widget:
         self.mode = "collapsed" if self.cfg.get("collapsed") else "pill"
         self.latest = None           # newest version on GitHub, once checked
         self.groups = None           # several servers: one segment each (None = the classic single-server pill)
+        self.mem_anim = {}           # memory gauge: animated size of each piece, per pool
+        self.mem_h = 0.0             # height of the gauge rows (animated)
+        self.mem_hover = None        # (pool id, piece key) under the pointer
         self.gstate = {}             # per segment: open (0..1), hover, LED colour, pulse phase
         self.pill_alpha = 1.0
         self.regions = []
@@ -306,7 +315,7 @@ class Widget:
     def save(self):
         try:
             os.makedirs(CFG_DIR, exist_ok=True)
-            data = self.cfg if SLOT == 0 else {k: self.cfg.get(k) for k in STATE_KEYS}
+            data = self.cfg if SLOT == 0 else {k: self.cfg[k] for k in STATE_KEYS if k in self.cfg}
             with open(slot_path(), "w") as f:
                 json.dump(data, f)
         except Exception:
@@ -377,6 +386,37 @@ class Widget:
                 vis = [{"id": "<empty>", "name": "No models shown", "state": "unknown", "fits": True}]
             g["visible"] = vis
         return groups
+
+    # ----- memory gauge -----
+    def mem_pools(self):
+        if not self.cfg.get("memory", True) or not self.last:
+            return []
+        return [p for p in (self.last.get("memory") or {}).get("pools") or [] if p.get("total")]
+
+    def mem_color(self, b):
+        key, kind = b.get("key", ""), b.get("kind")
+        if kind == "service":
+            svcs = (self.last or {}).get("services") or []
+            try:
+                return hexc(MEM_COL.get(svcs[int(key[2:])]["kind"], "#FF8A3D"))
+            except Exception:
+                return hexc("#FF8A3D")
+        if key[:2] in ("w:", "c:", "r:"):
+            ids = [m["id"] for m in (self.last or {}).get("models") or []]
+            mid = key[2:]
+            i = ids.index(mid) if mid in ids else (sum(map(ord, mid)) % len(MODEL_HUES))
+            return hexc(MODEL_HUES[i % len(MODEL_HUES)])
+        return hexc(MEM_COL.get(kind, "#8B93A1"))
+
+    def mem_text(self, pool, b):
+        tot = pool.get("total") or 1
+        return f"{b['name']}{DOT}{b['bytes'] / GB_:.1f} GB ({100 * b['bytes'] / tot:.0f}%){DOT}{b.get('note', '')}"
+
+    def mem_label(self, pool):
+        n = pool.get("name", "")
+        if n == "Unified memory":
+            return "MEMORY"
+        return n.replace("GPU · ", "").upper() if n.startswith("GPU") else n.upper()
 
     def expanded(self):
         keys = [g["key"] for g in self.groups or []]
@@ -494,6 +534,18 @@ class Widget:
         return t + (DOT + "too big" if not m.get("fits", True) else "")
 
     def set_hover(self, chip_id, now):
+        mem = chip_id if isinstance(chip_id, tuple) else None
+        self.mem_hover = mem
+        if mem:
+            pool = next((p for p in self.mem_pools() if p["id"] == mem[0]), None)
+            b = next((x for x in (pool or {}).get("buckets", []) if x["key"] == mem[1]), None)
+            if mem[1] == "<free>" and pool:
+                b = {"name": "Free", "bytes": max(0, pool["total"] - pool["used"]),
+                     "note": "room left for models, context and everything else"}
+            if b and self.toast_until <= now:
+                self.hover_id, self.hover_info = None, True
+                self.toast_text, self.toast_col = self.mem_text(pool, b), hexc("#CCFFFFFF")
+            return
         for c in self.chips.values():
             c.hovering = (c.id == chip_id)
         if chip_id and not chip_id.startswith("<") and chip_id in self.chips:
@@ -508,6 +560,18 @@ class Widget:
     def step(self, dt, now):
         for c in self.chips.values():
             c.step(dt, now)
+        pools = self.mem_pools()
+        self.mem_h = approach(self.mem_h, (MEM_ROW * len(pools) + 4) if pools else 0.0, dt, 10)
+        for p in pools:
+            a = self.mem_anim.setdefault(p["id"], {})
+            keys = {b["key"] for b in p["buckets"]}
+            for b in p["buckets"]:
+                a[b["key"]] = approach(a.get(b["key"], 0.0), float(b["bytes"]), dt, 6)
+            for k in list(a):
+                if k not in keys:
+                    a[k] = approach(a[k], 0.0, dt, 6)
+                    if a[k] < 1e6:
+                        del a[k]
         exp = self.expanded() if self.groups else None
         for g in self.groups or []:
             gs = self.gstate.setdefault(g["key"], {"open": 0.0, "hover": 0.0, "col": hexc(PALETTE[g["led"]]["mid"]), "ph": 0.0})
@@ -591,7 +655,7 @@ class Widget:
             items.append(("div", None, x + 4, 1)); x += 9
             items.append(("power", None, x, 30)); x += 30
             items.append(("collapse", None, x + 1, 24)); x += 25
-            return x + 5, items
+            return self.min_width(x + 5, items), items
         items, x = [], 6
         badge, bcol, badge_col = self.brand()
         bw = 10 + self.text.width(cr, self.label(), 10.5, "bold") + (5 + self.text.width(cr, badge, 10, "semibold") if badge else 0) + 8
@@ -610,7 +674,18 @@ class Widget:
         items.append(("div", None, x + 4, 1)); x += 9
         items.append(("power", None, x, 30)); x += 30
         items.append(("collapse", None, x + 1, 24)); x += 25
-        return x + 5, items
+        return self.min_width(x + 5, items), items
+
+    def min_width(self, w, items):
+        """Wide enough for a readable memory bar: push the power button and arrow right if needed."""
+        need = 380 if self.mem_pools() else 0
+        if w >= need:
+            return w
+        extra = need - w
+        for i, it in enumerate(items):
+            if it[0] in ("power", "collapse") or (it[0] == "div" and i == len(items) - 3):
+                items[i] = (it[0], it[1], it[2] + extra, it[3])
+        return need
 
     def measure(self):
         import cairo
@@ -618,7 +693,7 @@ class Widget:
         if self.mode == "collapsed":
             return TAB_W + M, TAB_H + 2 * M, None
         pw, items = self.layout(cr)
-        return int(pw + 2 * M), int(40 + self.toast_h + 2 * M), (pw, items)
+        return int(pw + 2 * M), int(40 + self.mem_h + self.toast_h + 2 * M), (pw, items)
 
     def draw(self, cr, now):
         import cairo
@@ -636,7 +711,7 @@ class Widget:
     def draw_pill(self, cr, now):
         import cairo
         pw, items = self.layout(cr)
-        ph = 40 + self.toast_h
+        ph = 40 + self.mem_h + self.toast_h
         x0, y0 = M, M
         cr.push_group()
         # glow / shadow
@@ -685,13 +760,16 @@ class Widget:
             elif kind == "collapse":
                 self.draw_chevron(cr, x, y0 + 5, 24, 30, right=True)
                 self.regions.append(("collapse", None, x, y0 + 5, 24, 30))
+        if self.mem_h > 1:
+            self.draw_memory(cr, x0, y0 + 37, pw, now)
+        ty = y0 + 38 + self.mem_h
         if self.toast_h > 1:
-            cr.save(); cr.rectangle(x0, y0 + 38, pw, self.toast_h + 2); cr.clip()
+            cr.save(); cr.rectangle(x0, ty, pw, self.toast_h + 2); cr.clip()
             col = self.toast_col
             alpha = min(1, self.toast_h / 22)
             t = self.text.fit(cr, self.toast_text, 11.5, "normal", pw - 24)
             tw = self.text.width(cr, t, 11.5, "normal")
-            self.text.draw(cr, t, x0 + (pw - tw) / 2, y0 + 38 + self.toast_h / 2, 11.5, "normal", (col[0], col[1], col[2], col[3] * alpha))
+            self.text.draw(cr, t, x0 + (pw - tw) / 2, ty + self.toast_h / 2, 11.5, "normal", (col[0], col[1], col[2], col[3] * alpha))
             cr.restore()
         cr.pop_group_to_source()
         cr.paint_with_alpha(self.pill_alpha)
@@ -713,6 +791,65 @@ class Widget:
             lg.add_color_stop_rgba(min(1.0, 160.0 / max(w, 1)), col[0], col[1], col[2], 0.22 * op)
             lg.add_color_stop_rgba(1, col[0], col[1], col[2], 0.12 * op)
             cr.set_source(lg); cr.set_line_width(1); cr.stroke()
+
+    def draw_memory(self, cr, x0, y0, pw, now):
+        """The memory gauge: one bar per memory pool, every piece of it, out of the machine's real total."""
+        import cairo
+        pools = self.mem_pools()
+        if not pools:
+            return
+        cr.save(); cr.rectangle(x0, y0, pw, self.mem_h + 2); cr.clip()
+        fade = min(1.0, self.mem_h / (MEM_ROW * len(pools) + 4))
+        cr.set_source_rgba(1, 1, 1, 0.06 * fade); cr.rectangle(x0 + 14, y0, pw - 28, 1); cr.fill()
+        labw = max(self.text.width(cr, self.mem_label(p), 9, "bold") for p in pools)
+        rtexts = [f"{p['used'] / GB_:.1f} / {p['total'] / GB_:.0f} GB" for p in pools]
+        rw = max(self.text.width(cr, t, 10, "semibold") for t in rtexts)
+        for pi, p in enumerate(pools):
+            cy = y0 + 4 + MEM_ROW * pi + MEM_ROW / 2
+            self.text.draw(cr, self.mem_label(p), x0 + 16, cy, 9, "bold", (1, 1, 1, 0.42 * fade))
+            bx, bw, bh = x0 + 16 + labw + 10, pw - 32 - labw - 10 - rw - 10, 8
+            by = cy - bh / 2
+            frac = p["used"] / p["total"]
+            pc = hexc("#FF5A5F") if frac > 0.9 else hexc("#FFC94D") if frac > 0.8 else (1, 1, 1, 0.78)
+            self.text.draw(cr, rtexts[pi], x0 + pw - 16 - rw, cy, 10, "semibold", (pc[0], pc[1], pc[2], pc[3] * fade))
+            rounded(cr, bx, by, bw, bh, bh / 2); cr.set_source_rgba(1, 1, 1, 0.07 * fade); cr.fill()
+            self.regions.append(("membar", p["id"], bx, cy - MEM_ROW / 2, bw, MEM_ROW))
+            cr.save(); rounded(cr, bx, by, bw, bh, bh / 2); cr.clip()
+            anim = self.mem_anim.get(p["id"], {})
+            x = bx
+            hov = self.mem_hover if self.mem_hover and self.mem_hover[0] == p["id"] else None
+            for b in p["buckets"]:
+                w = bw * anim.get(b["key"], 0.0) / p["total"]
+                if w < 0.6:
+                    continue
+                col = self.mem_color(b)
+                lit = 1.0 if not hov or hov[1] == b["key"] else 0.45
+                g = cairo.LinearGradient(0, by, 0, by + bh)
+                g.add_color_stop_rgba(0, min(1, col[0] * 1.15 + 0.08), min(1, col[1] * 1.15 + 0.08), min(1, col[2] * 1.15 + 0.08), 0.95 * lit * fade)
+                g.add_color_stop_rgba(1, col[0] * 0.78, col[1] * 0.78, col[2] * 0.78, 0.95 * lit * fade)
+                cr.rectangle(x, by, max(0.6, w - 1), bh); cr.set_source(g); cr.fill()
+                if b["kind"] in ("context", "cache"):    # stripes: memory that grows and shrinks
+                    cr.save(); cr.rectangle(x, by, max(0.6, w - 1), bh); cr.clip()
+                    cr.set_source_rgba(1, 1, 1, (0.28 if b["kind"] == "context" else 0.18) * lit * fade); cr.set_line_width(1.6)
+                    off = (now * 6) % 6 if b["kind"] == "context" else 0
+                    sx = x - bh + off - 6
+                    while sx < x + w:
+                        cr.move_to(sx, by + bh); cr.line_to(sx + bh, by); sx += 6
+                    cr.stroke(); cr.restore()
+                self.regions.append(("memseg", (p["id"], b["key"]), x, cy - MEM_ROW / 2, w, MEM_ROW))
+                x += w
+            free_w = bx + bw - x
+            if free_w > 2:
+                self.regions.append(("memseg", (p["id"], "<free>"), x, cy - MEM_ROW / 2, free_w, MEM_ROW))
+            cr.restore()
+            rounded(cr, bx + 0.5, by + 0.5, bw - 1, bh - 1, bh / 2 - 0.5); cr.set_source_rgba(1, 1, 1, 0.08 * fade)
+            cr.set_line_width(1); cr.stroke()
+            if frac > 0.9:     # nearly full: a red glow pulses at the end of the bar
+                k = 0.5 + 0.5 * math.sin(now * 5)
+                rg = cairo.RadialGradient(x, cy, 0, x, cy, 12)
+                rg.add_color_stop_rgba(0, 1, 0.3, 0.32, 0.55 * k * fade); rg.add_color_stop_rgba(1, 1, 0.3, 0.32, 0)
+                cr.set_source(rg); cr.arc(x, cy, 12, 0, 2 * math.pi); cr.fill()
+        cr.restore()
 
     def draw_ghead(self, cr, key, x, y, w, now):
         """One server's segment: status orb, name, in-memory/installed count, a dot per model (when folded)."""
@@ -1135,8 +1272,8 @@ class Shell:
             return True
         r = self.w.hit(ev.x, ev.y)
         self.w.hover_region = r
-        self.w.set_hover(r[1] if r and r[0] == "chip" else None, time.time())
-        cursor = "pointer" if r and r[0] in ("chip", "power", "collapse", "tab", "ghead") else "default"
+        self.w.set_hover(r[1] if r and r[0] in ("chip", "memseg") else None, time.time())
+        cursor = "pointer" if r and r[0] in ("chip", "power", "collapse", "tab", "ghead", "memseg", "membar") else "default"
         gw = self.win.get_window()
         if gw is not None:
             gw.set_cursor(self.Gdk.Cursor.new_from_name(self.win.get_display(), cursor))
@@ -1165,6 +1302,8 @@ class Shell:
             self.power_menu(ev, r)
         elif kind == "chip":
             self.chip_click(r, ev)
+        elif kind in ("memseg", "membar"):
+            self.mem_menu(r[1][0] if kind == "memseg" else r[1], ev, r)
         elif self.w.mode == "pill" and not self.slide:
             # a server's name: a click opens / folds it, a drag moves the pill
             self.press_group = r[1] if kind == "ghead" else None
@@ -1310,6 +1449,32 @@ class Shell:
                 self._item(menu, "<span foreground='#999999'>No models found</span>", sensitive=False)
         self._popup(menu, ev, r)
 
+    def mem_menu(self, pool_id, ev, r):
+        """Every piece of the memory bar, with its size and share of the machine's memory."""
+        w, esc = self.w, html.escape
+        pool = next((p for p in w.mem_pools() if p["id"] == pool_id), None)
+        if not pool:
+            return
+        tot, used = pool["total"], pool["used"]
+        menu = self._menu()
+        pct = 100 * used / tot
+        pc = "#FF5A5F" if pct > 90 else "#FFC94D" if pct > 80 else "#7CFFA4"
+        self._item(menu, f"<b>{esc(pool['name'])}</b>\n<span size='small' weight='bold' foreground='{pc}'>"
+                         f"{used / GB_:.1f} of {tot / GB_:.0f} GB used  ·  {pct:.0f}%</span>", header=True)
+        self._sep(menu)
+        def row(color, name, b, note, striped=False):
+            sw = "▨" if striped else "■"
+            self._item(menu, f"<span foreground='{color}'>{sw}</span>  <b>{esc(name)}</b>   "
+                             f"<span foreground='#DDDDDD'>{b / GB_:.1f} GB</span>  <span foreground='#888888'>{100 * b / tot:.0f}%</span>"
+                             + (f"\n<span size='small' foreground='#8A8A8A'>     {esc(note)}</span>" if note else ""), sensitive=False)
+        for b in sorted(pool["buckets"], key=lambda x: -x["bytes"]):
+            c = w.mem_color(b)
+            row("#%02X%02X%02X" % tuple(int(v * 255) for v in c[:3]), b["name"], b["bytes"], b.get("note", ""),
+                b["kind"] in ("context", "cache"))
+        self._sep(menu)
+        row("#3A3A3A", "Free", max(0, tot - used), "room left for models, context and everything else")
+        self._popup(menu, ev, r)
+
     def svc_model_menu(self, i, mid, ev, r):
         svcs = (self.w.last or {}).get("services") or []
         if i >= len(svcs):
@@ -1396,6 +1561,10 @@ class Shell:
             ci.connect("toggled", toggle)
             menu.append(ci)
         self._sep(menu)
+        def toggle_mem():
+            w.cfg["memory"] = not w.cfg.get("memory", True); w.save()
+        if ((w.last or {}).get("memory") or {}).get("pools"):
+            self._item(menu, "Hide memory gauge" if w.cfg.get("memory", True) else "Show memory gauge", toggle_mem)
         def reset():
             w.cfg["x"] = w.cfg["y"] = None; w.save(); self.place()
         self._item(menu, "Reset position", reset)
@@ -1606,6 +1775,43 @@ def render_test(path):
         w.cfg["expanded"] = exp; w.order = None; w.gstate = {}
         frames.append(frame(lab, multi, t_extra=0.6))
     w.cfg["expanded"] = "main"; w.groups = None
+    # memory gauge
+    G = 1024 ** 3
+    mac = {"pools": [{"id": "ram", "name": "Unified memory", "total": 16 * G, "used": int(12.1 * G), "buckets": [
+        {"key": "system", "kind": "system", "name": "System & apps", "bytes": int(5.6 * G), "note": "the OS, browser and everything else that isn't AI"},
+        {"key": "w:mlx-community/Qwen2.5-7B-Instruct-4bit", "kind": "weights", "name": "Qwen2.5", "bytes": int(4.0 * G), "note": "model weights"},
+        {"key": "c:mlx-community/Qwen2.5-7B-Instruct-4bit", "kind": "context", "name": "Qwen2.5 context", "bytes": int(1.7 * G),
+         "note": "context (KV cache): the chat, thinking, documents · last chat ≈ 3,120 tokens"},
+        {"key": "cache:mlx", "kind": "cache", "name": "MLX cache", "bytes": int(0.5 * G), "note": "memory MLX keeps for reuse"},
+        {"key": "rt:mlx", "kind": "runtime", "name": "MLX runtime", "bytes": int(0.3 * G), "note": "the MLX server process"}]}]}
+    sm = status(base); sm["memory"] = mac
+    w.cfg["memory"] = True; w.order = None; w.mem_anim = {}; w.mem_h = 0
+    frames.append(frame("memory gauge (Mac, unified memory): system, model weights, context, MLX cache", sm, t_extra=1.5))
+    frames.append(frame("hovering the context: what it is, how big, and its share", sm, t_extra=0.3,
+                        hover=("ram", "c:mlx-community/Qwen2.5-7B-Instruct-4bit")))
+    full = copy.deepcopy(mac); full["pools"][0]["used"] = int(15.1 * G); full["pools"][0]["buckets"][0]["bytes"] = int(8.6 * G)
+    sf = status(base); sf["memory"] = full
+    frames.append(frame("nearly full (> 90%): the figure turns red and the end of the bar pulses", sf, t_extra=1.5))
+    rtx = {"pools": [
+        {"id": "ram", "name": "RAM", "total": 64 * G, "used": 30 * G, "buckets": [
+            {"key": "system", "kind": "system", "name": "System & apps", "bytes": int(18.8 * G)},
+            {"key": "rt:llama", "kind": "runtime", "name": "llama.cpp router", "bytes": int(0.3 * G)},
+            {"key": "r:Qwen3-8B-Q4_K_M", "kind": "runtime", "name": "Qwen3 (in RAM)", "bytes": int(1.2 * G)},
+            {"key": "s:0", "kind": "service", "name": "A1111", "bytes": int(5.5 * G)},
+            {"key": "s:1", "kind": "service", "name": "ComfyUI", "bytes": int(3.1 * G)},
+            {"key": "s:2", "kind": "service", "name": "SillyTavern", "bytes": int(0.2 * G)}]},
+        {"id": "gpu", "name": "GPU · RTX 4090", "total": 24 * G, "used": 21 * G, "buckets": [
+            {"key": "system", "kind": "system", "name": "Other GPU use", "bytes": int(1.0 * G)},
+            {"key": "w:Qwen3-8B-Q4_K_M", "kind": "weights", "name": "Qwen3", "bytes": int(8.4 * G)},
+            {"key": "c:Qwen3-8B-Q4_K_M", "kind": "context", "name": "Qwen3 context", "bytes": int(1.8 * G)},
+            {"key": "w:gemma-3-12b-Q4_K_M", "kind": "weights", "name": "gemma-3", "bytes": int(7.3 * G)},
+            {"key": "c:gemma-3-12b-Q4_K_M", "kind": "context", "name": "gemma-3 context", "bytes": int(0.8 * G)},
+            {"key": "s:0", "kind": "service", "name": "A1111", "bytes": int(0.6 * G)},
+            {"key": "s:1", "kind": "service", "name": "ComfyUI", "bytes": int(1.1 * G)}]}]}
+    multi2 = dict(multi, memory=rtx)
+    w.cfg["expanded"] = "main"; w.order = None; w.gstate = {}; w.mem_anim = {}; w.mem_h = 0
+    frames.append(frame("Windows + RTX: RAM and GPU, each model's weights + context, A1111 / ComfyUI", multi2, t_extra=1.5))
+    w.cfg["memory"] = False; w.groups = None
     w.name = "RTX"; w.order = None
     frames.append(frame("several servers (1,2): each gets its own pill, named", dict(status(lc, current="Qwen3-8B-Q4_K_M"), engine="llama.cpp", single=False)))
     w.name = ""; w.order = None
