@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.3
+
+- **Windows: the widget no longer vanishes silently.** An error while it runs is logged to `%LOCALAPPDATA%\HMMS\crash.log` and the widget keeps going; an error at startup is logged there too.
+
 ## 1.11.2
 
 - Test: no glow around the model lights (Windows).
