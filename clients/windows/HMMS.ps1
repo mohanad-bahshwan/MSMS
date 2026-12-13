@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.19"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.12.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -1134,6 +1134,29 @@ function Fit-MemWord($t, $w) {
     }
     if ($t.Text -ne $s) { $t.Text = $s }
 }
+function Set-Logo($tb) {
+    # the MSMS logo: letters as little memory gauges. "MS" full of orange (model), the second "MS" half full of
+    # blue (context), the rest of those letters faint: memory filling up, spelled in the name itself.
+    $tb.Inlines.Clear(); $tb.Text = ""
+    $tb.FontFamily = $FONT; $tb.FontSize = 12.5; $tb.FontWeight = "Black"
+    foreach ($l in @(@("M", "#FFB340", "#D97F00", 1.0), @("S", "#FFB340", "#D97F00", 1.0), @("M", "#5AB0FF", "#0A6CDB", 0.62), @("S", "#5AB0FF", "#0A6CDB", 0.62))) {
+        $r = New-Object System.Windows.Documents.Run $l[0]
+        $g = New-Object System.Windows.Media.LinearGradientBrush; $g.StartPoint = "0,0"; $g.EndPoint = "0,1"
+        if ($l[3] -ge 1) {
+            $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $l[1]), 0.2))
+            $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $l[2]), 0.8))
+        } else {
+            # glyphs span ~0.22..0.80 of the line box: the fill level sits at that share of the glyph's height
+            $cut = 0.80 - 0.58 * $l[3]
+            foreach ($st in @(@("#38FFFFFF", 0), @("#38FFFFFF", $cut), @("#E6FFFFFF", $cut), @("#E6FFFFFF", $cut + 0.025), @($l[1], $cut + 0.025), @($l[2], 0.8))) {
+                $g.GradientStops.Add([System.Windows.Media.GradientStop]::new((C $st[0]), $st[1]))
+            }
+        }
+        $r.Foreground = $g
+        $tb.Inlines.Add($r)
+    }
+    $tb.ToolTip = "MSMS - Model Server Memory Status"
+}
 function Mem-Label($p) {
     $n = [string]$p.name
     if ($n -eq "Unified memory") { return "MEMORY" }
@@ -1255,7 +1278,10 @@ function Render-Memory {
     $PillBody.MinWidth = 380
     foreach ($p in $pools) {
         $ui = $script:memUi[$p.id]; if (-not $ui) { continue }
-        $ui.label.Text = Mem-Label $p
+        if ($p.id -eq $pools[0].id) {
+            # first bar: the MSMS logo where its name was; the name (MEMORY / RAM) goes into the bar's free part
+            if (-not $ui.logo) { Set-Logo $ui.label; $ui.logo = $true }
+        } else { $ui.label.Text = Mem-Label $p }
         $frac = $p.used / $p.total
         $ui.text.Text = "$('{0:N1}' -f ($p.used / $GB)) / $([Math]::Round($p.total / $GB)) GB"
         # one calm look at any fill: the figure in the same colour as the MEMORY label, no red/amber, no pulsing outline
@@ -1285,7 +1311,7 @@ function Render-Memory {
         # the rest of the bar is free memory (hover it too)
         if (-not $ui.free) {
             $f = New-Object System.Windows.Controls.Grid; $f.Height = 14; $f.Background = B "#01FFFFFF"; $f.ClipToBounds = $true
-            $fw = New-MemWord $MEM_WORD["free"] "#59FFFFFF"   # FREE sits on the empty track: dim white, black wouldn't show; $f.Children.Add($fw) | Out-Null
+            $fw = New-MemWord $MEM_WORD["free"] "#80FFFFFF"; $f.Children.Add($fw) | Out-Null   # on the empty track: dim white (black wouldn't show)
             $f.Tag = @{ pool = $p.id; word = $fw }
             $f.Add_MouseEnter({ param($sn, $e) Show-MemInfo $sn.Tag.pool "<free>" })
             $f.Add_MouseLeave({ param($sn, $e) Hide-MemInfo $sn.Tag.pool })
@@ -1294,6 +1320,7 @@ function Render-Memory {
         if ($ui.bar.Children.IndexOf($ui.free) -lt 0) { $ui.bar.Children.Add($ui.free) | Out-Null }
         elseif ($ui.bar.Children.IndexOf($ui.free) -ne $ui.bar.Children.Count - 1) { $ui.bar.Children.Remove($ui.free); $ui.bar.Children.Add($ui.free) | Out-Null }
         $ui.free.Width = [Math]::Max(0, $bw * (1 - $p.used / $p.total))
+        if ($p.id -eq $pools[0].id) { $ui.free.Tag.word.Tag = Mem-Label $p }   # MEMORY / RAM, centred in the free part
         Fit-MemWord $ui.free.Tag.word $ui.free.Width
     }
 }
