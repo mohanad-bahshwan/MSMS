@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.2
+
+- Test: no glow around the model lights (Windows).
+
 ## 1.11.1
 
 - **Words in the memory bar stay full size.** When a piece is too narrow the word is cut short ("CONTE…") instead of shrinking.
