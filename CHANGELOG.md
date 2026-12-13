@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.17
+
+- **Windows: the top row stays together, centred.** The server label, the models and the power / hide buttons sit side by side in the middle of the widget; the extra width the memory bar needs is split evenly on both sides (no more power button stranded at the right end).
+
 ## 1.11.16
 
 - **Windows: a drop line shows while you drag into a side.** Push the widget against the left or right edge and a glowing blue line runs down that whole edge before you let go; release there and it tucks into that side.

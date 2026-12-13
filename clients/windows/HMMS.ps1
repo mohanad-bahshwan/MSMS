@@ -19,7 +19,7 @@ function Log-Crash($what, $err) {
 }
 trap { Log-Crash "startup" $_; continue }   # log it, then carry on as PowerShell normally would
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
-$VERSION = "1.11.16"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$VERSION = "1.11.17"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
 $REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch's files ~5 min (a ?t= query doesn't help), so updates ask git which commit
 # main is on (never cached, no rate limit) and fetch files by that commit (can't be stale)
@@ -136,8 +136,8 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
       <Border.Effect>
         <DropShadowEffect BlurRadius="22" ShadowDepth="4" Direction="270" Opacity="0.55" Color="#000000"/>
       </Border.Effect>
-      <StackPanel>
-        <StackPanel x:Name="TopRow" Orientation="Horizontal">
+      <StackPanel x:Name="PillBody">
+        <StackPanel x:Name="TopRow" Orientation="Horizontal" HorizontalAlignment="Center">
           <Border x:Name="Brand" CornerRadius="16" Padding="10,0,8,0" Height="30" Margin="0,2,0,2" VerticalAlignment="Top" Background="Transparent" Cursor="SizeAll">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <TextBlock x:Name="BrandText" Text="MLX" FontFamily="$FONT" FontSize="10.5" FontWeight="Bold" Foreground="#73FFFFFF" VerticalAlignment="Center"/>
@@ -239,7 +239,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
 </Window>
 "@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
-foreach ($n in "Pill","TopRow","MemRows","DrawerHost","DrawerClip","Drawer","DrawerChips","Notch","Brand","BrandDiv","BrandText","BrandBadge","Chips","ChipsBox","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
+foreach ($n in "Pill","TopRow","MemRows","DrawerHost","DrawerClip","Drawer","DrawerChips","Notch","Brand","BrandDiv","BrandText","BrandBadge","Chips","ChipsBox","PillBody","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
 
@@ -1231,7 +1231,7 @@ function New-MemRow($p) {
 function Render-Memory {
     $pools = @(Mem-Pools)
     if ($pools.Count -eq 0) {
-        if ($MemRows.Visibility -ne "Collapsed") { $MemRows.Visibility = "Collapsed"; $ChipsBox.MinWidth = 0 }
+        if ($MemRows.Visibility -ne "Collapsed") { $MemRows.Visibility = "Collapsed"; $PillBody.MinWidth = 0 }
         return
     }
     $order = ($pools | ForEach-Object { $_.id }) -join "|"
@@ -1245,9 +1245,8 @@ function Render-Memory {
         $MemRows.Visibility = "Visible"; $MemRows.Opacity = 0
         Animate-Double $MemRows ([System.Windows.UIElement]::OpacityProperty) 1 400
     }
-    # wide enough for a readable bar: stretch the chips' area, so the power button stays at the right end
-    $others = $TopRow.ActualWidth - $Chips.ActualWidth
-    if ($others -gt 0) { $ChipsBox.MinWidth = [Math]::Max(0, 380 - $others) }
+    # wide enough for a readable bar; the top row (label, models, power) stays together, centred in that width
+    $PillBody.MinWidth = 380
     foreach ($p in $pools) {
         $ui = $script:memUi[$p.id]; if (-not $ui) { continue }
         $ui.label.Text = Mem-Label $p
