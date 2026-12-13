@@ -64,6 +64,8 @@ curl -fsSL https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main/clients/
 
 The installer finds **every** model server address in Hermes's settings (main model, custom providers, fallbacks, ...), checks which ones already answer, and shows a numbered list. Then it installs and starts the widget.
 
+**Updating:** when a new version is out, a green dot appears on the pill's power button. Open the power menu and click **Update available**: the widget updates itself from GitHub and restarts, keeping your settings. Nothing updates until you click it.
+
 **Picking servers:**
 - **One server:** type its number, e.g. `2`.
 - **Several servers:** type the numbers separated by commas: `1,3` means servers 1 and 3; `1,2,3,4` means servers 1, 2, 3 and 4. Each server gets its own pill, stacked one under the other and labelled with its name (e.g. **llama.cpp · RTX**).

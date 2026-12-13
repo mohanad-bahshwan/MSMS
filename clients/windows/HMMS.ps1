@@ -10,6 +10,9 @@
 
 param([string]$Base = "", [double]$PollSeconds = 1, [int]$Slot = -1)
 $ACTIVITY = $true   # [ACTIVITY] set to $false to turn off the reading/writing indicator
+$VERSION = "1.5.0"  # this widget's version; the "Update available" button compares it with VERSION on GitHub
+$REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
+$script:SELF = $PSCommandPath   # captured here: event handlers may not see $PSCommandPath
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Net.Http
 
@@ -124,7 +127,10 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
           <StackPanel x:Name="Chips" Orientation="Horizontal"/>
           <Rectangle Width="1" Margin="4,7,4,7" Fill="#1FFFFFFF"/>
           <Border x:Name="PowerBtn" Width="30" Height="30" CornerRadius="15" Background="Transparent" Cursor="Hand" ToolTip="Server controls">
-            <TextBlock x:Name="PowerGlyph" Text="&#xE7E8;" FontFamily="$ICON" FontSize="13" Foreground="#B3FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Grid>
+              <TextBlock x:Name="PowerGlyph" Text="&#xE7E8;" FontFamily="$ICON" FontSize="13" Foreground="#B3FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Ellipse x:Name="UpdDot" Width="7" Height="7" Fill="#7CFFA4" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,4,0" Visibility="Collapsed" IsHitTestVisible="False"/>
+            </Grid>
           </Border>
           <Border x:Name="CollapseBtn" Width="24" Height="30" CornerRadius="12" Background="Transparent" Cursor="Hand" ToolTip="Hide to the right" Margin="1,0,0,0">
             <TextBlock Text="&#xE76C;" FontFamily="$ICON" FontSize="11" Foreground="#80FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -191,7 +197,7 @@ function B($hex) { New-Object System.Windows.Media.SolidColorBrush (C $hex) }
 </Window>
 "@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
-foreach ($n in "Pill","TopRow","Brand","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
+foreach ($n in "Pill","TopRow","Brand","BrandText","BrandBadge","Chips","PowerBtn","PowerGlyph","UpdDot","Toast","ToastText","Menu","MenuItems","ModelMenu","ModelMenuItems","CollapseBtn","Tab","TabGlyph") {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
 
@@ -657,6 +663,11 @@ function Build-Menu {
     New-MenuSep
     New-MenuRow ([char]0xE81D) "Reset position" "reset" | Out-Null
     New-MenuRow ([char]0xE711) "Close widget" "exit" "#B3FFFFFF" | Out-Null
+    New-MenuSep
+    if (Update-Newer) { New-MenuRow ([char]0xE896) "Update available (v$($script:latest))" "update" "#7CFFA4" | Out-Null }
+    else { New-MenuRow ([char]0xE930) "Up to date (v$VERSION)" "none" "#B3FFFFFF" $false | Out-Null }
+    # opening the menu re-checks GitHub if the last check is older than 10 minutes
+    if ([DateTime]::Now -gt $script:updChecked.AddMinutes(10)) { $script:nextUpd = [DateTime]::Now }
 }
 
 function Menu-Click($row, $key) {
@@ -677,6 +688,7 @@ function Menu-Click($row, $key) {
         "none"      { }
         "reset" { $script:cfg.left = $null; $script:cfg.top = $null; Save-Config; Place-Window; $Menu.IsOpen = $false }
         "exit"  { $win.Close() }   # quits until next login (or run it again)
+        "update" { $Menu.IsOpen = $false; Do-Update }
         default {
             # restart / stop / start: click twice to confirm
             if ($script:armed -eq "act:$key" -and [DateTime]::Now -lt $script:armedUntil) {
@@ -876,7 +888,59 @@ function Send-Action($kind, $model) {
 
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(200)
+
+# ---------- update from GitHub (only when the user clicks "Update available") ----------
+$script:latest = $null; $script:updTask = $null
+$script:nextUpd = [DateTime]::Now.AddSeconds(5); $script:updChecked = [DateTime]::MinValue
+$httpU = New-Object System.Net.Http.HttpClient
+$httpU.Timeout = [TimeSpan]::FromSeconds(15)
+function Update-Newer {
+    if (-not $script:latest) { return $false }
+    try { return ([version]$script:latest -gt [version]$VERSION) } catch { return $false }
+}
+function Update-Tick {
+    if ($script:updTask -ne $null -and $script:updTask.IsCompleted) {
+        if ($script:updTask.Status -eq "RanToCompletion") {
+            $v = "$($script:updTask.Result)".Trim()
+            if ($v -match '^\d+(\.\d+){1,3}$') { $script:latest = $v }
+            $script:updChecked = [DateTime]::Now
+        }
+        $script:updTask = $null
+        if (Update-Newer) { $UpdDot.Visibility = "Visible"; $PowerBtn.ToolTip = "Server controls  -  update available (v$($script:latest))" }
+        else { $UpdDot.Visibility = "Collapsed"; $PowerBtn.ToolTip = "Server controls" }
+    }
+    if ($script:updTask -eq $null -and [DateTime]::Now -ge $script:nextUpd) {
+        $script:nextUpd = [DateTime]::Now.AddHours(6)
+        $script:updTask = $httpU.GetStringAsync("$REPO_RAW/VERSION?t=$([DateTime]::UtcNow.Ticks)")
+    }
+}
+function Do-Update {
+    Show-Toast "Updating to v$($script:latest)..." "warn"
+    $tmp = Join-Path $env:TEMP "HMMS-update.ps1"
+    try {
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "$REPO_RAW/clients/windows/HMMS.ps1?t=$([DateTime]::UtcNow.Ticks)" -OutFile $tmp
+        # only swap in a file that is complete and parses as PowerShell
+        $errs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($tmp, [ref]$null, [ref]$errs)
+        $text = [IO.File]::ReadAllText($tmp)
+        if ($errs -or $text -notmatch '\$VERSION = "') { throw "the downloaded file looks incomplete" }
+        Copy-Item $tmp $script:SELF -Force
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    } catch {
+        Show-Toast "Update failed: $($_.Exception.Message)" "err"
+        return
+    }
+    # restart every pill (all servers) on the new version: stop the others, start a fresh first one, then quit
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'HMMS\.ps1' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Process -WindowStyle Hidden -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList @(
+        "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", "`"$script:SELF`"")
+    $win.Close()
+}
+
 $timer.Add_Tick({
+    Update-Tick
     if ($script:pollTask -ne $null -and $script:pollTask.IsCompleted) {
         $ok = $false
         if ($script:pollTask.Status -eq "RanToCompletion") {
@@ -987,4 +1051,4 @@ $win.Add_Closed({ $script:hermes.stop = $true; $app.Shutdown() })
 Render
 if ($script:visible) { $win.Show() }
 $app.Run() | Out-Null
-$timer.Stop(); $hermesTimer.Stop(); $http.Dispose()
+$timer.Stop(); $hermesTimer.Stop(); $http.Dispose(); $httpU.Dispose()

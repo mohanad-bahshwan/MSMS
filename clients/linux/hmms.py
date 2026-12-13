@@ -14,6 +14,8 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
+VERSION = "1.5.0"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/HMMS/main"
 DEFAULT_BASE = "http://localhost:8090"
 BASE = os.environ.get("HMMS_URL") or DEFAULT_BASE   # replaced by the config's "server" at start
 POLL = 1.0
@@ -232,6 +234,13 @@ class Chip:
             x += 7 + w.text.width(cr, self.act_text, 10.5, "bold")
         return x + 12
 
+def vtuple(v):
+    try:
+        return tuple(int(x) for x in str(v).strip().lstrip("v").split("."))
+    except ValueError:
+        return (0,)
+
+
 # ---------- the widget: state + drawing, no GTK here ----------
 class Widget:
     def __init__(self):
@@ -262,6 +271,7 @@ class Widget:
         self.hover_id, self.hover_info = None, False
         self.seen_action = None
         self.mode = "collapsed" if self.cfg.get("collapsed") else "pill"
+        self.latest = None           # newest version on GitHub, once checked
         self.pill_alpha = 1.0
         self.regions = []
         self.hover_region = None
@@ -548,6 +558,11 @@ class Widget:
         cr.set_source_rgba(1, 1, 1, 0.72); cr.set_line_width(1.6)
         cr.arc(x + 15, y + 15.8, 5.6, -math.pi / 2 + 0.75, 1.5 * math.pi - 0.75); cr.stroke()
         cr.move_to(x + 15, y + 8.6); cr.line_to(x + 15, y + 14.6); cr.stroke()
+        if self.update_available():     # small green dot: an update is waiting in the power menu
+            cr.set_source_rgba(0.49, 1.0, 0.64, 1.0); cr.arc(x + 23, y + 7.5, 3.5, 0, 2 * math.pi); cr.fill()
+
+    def update_available(self):
+        return bool(self.latest) and vtuple(self.latest) > vtuple(VERSION)
 
     def draw_chevron(self, cr, x, y, w, h, right=True, alpha=0.55):
         hov = self.hover_region and self.hover_region[0] in ("collapse", "tab")
@@ -689,6 +704,8 @@ class Shell:
             self.w.win_alpha = 0.0
             threading.Thread(target=self.hermes_loop, daemon=True).start()
         threading.Thread(target=self.poll_loop, daemon=True).start()
+        self.upd_next, self.upd_checked = 0, 0
+        threading.Thread(target=self.update_loop, daemon=True).start()
         GLib.timeout_add(16, self.tick)
 
     # ----- geometry -----
@@ -997,7 +1014,75 @@ class Shell:
             w.cfg["x"] = w.cfg["y"] = None; w.save(); self.place()
         self._item(menu, "Reset position", reset)
         self._item(menu, "Close widget", self.quit)
+        self._sep(menu)
+        if w.update_available():
+            self._item(menu, f"<span foreground='#7CFFA4' weight='bold'>Update available (v{w.latest})</span>", self.do_update)
+        else:
+            self._item(menu, f"<span foreground='#999999'>Up to date (v{VERSION})</span>", sensitive=False)
+        if time.time() - self.upd_checked > 600:      # opening the menu re-checks if the last check is old
+            self.upd_next = 0
         self._popup(menu, ev, r)
+
+    # ----- update from GitHub (only when the user clicks "Update available") -----
+    def update_loop(self):
+        time.sleep(5)
+        while self.running:
+            if time.time() >= self.upd_next:
+                self.upd_next = time.time() + 6 * 3600
+                try:
+                    with urllib.request.urlopen(f"{REPO_RAW}/VERSION?t={int(time.time())}", timeout=15) as resp:
+                        v = resp.read().decode().strip()
+                    if v and v.replace(".", "").isdigit():
+                        self.w.latest = v
+                    self.upd_checked = time.time()
+                except Exception:
+                    pass
+            time.sleep(2)
+
+    def do_update(self):
+        self.w.toast(f"Updating to v{self.w.latest}…", "warn")
+        def work():
+            path = os.path.abspath(__file__)
+            tmp = path + ".new"
+            try:
+                with urllib.request.urlopen(f"{REPO_RAW}/clients/linux/hmms.py?t={int(time.time())}", timeout=30) as resp:
+                    code = resp.read()
+                compile(code, path, "exec")                   # only swap in a complete, valid file
+                if b'VERSION = "' not in code:
+                    raise ValueError("the downloaded file looks incomplete")
+                with open(tmp, "wb") as f:
+                    f.write(code)
+                os.chmod(tmp, 0o755)
+                os.replace(tmp, path)
+            except Exception as e:
+                msg = f"Update failed: {e}"
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                self.GLib.idle_add(lambda: (self.w.toast(msg, "err"), False)[1])
+                return
+            self.GLib.idle_add(self.restart_all)
+        threading.Thread(target=work, daemon=True).start()
+
+    def restart_all(self):
+        # stop the other pills (one process per server), then become a fresh first pill on the new version
+        me = os.getpid()
+        for d in os.listdir("/proc"):
+            if not d.isdigit() or int(d) == me:
+                continue
+            try:
+                with open(f"/proc/{d}/cmdline", "rb") as f:
+                    args = [a.decode(errors="ignore") for a in f.read().split(b"\0") if a]
+            except OSError:
+                continue
+            if any(a.endswith("hmms/hmms.py") or a == os.path.abspath(__file__) for a in args[1:3]):
+                try:
+                    os.kill(int(d), 15)
+                except OSError:
+                    pass
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+        return False
 
     # ----- networking (threads; results come back on the GTK thread) -----
     def poll_loop(self):
