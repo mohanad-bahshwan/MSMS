@@ -59,14 +59,42 @@ function Stop-Helper {
         }
     }
 }
-function Set-Firewall($add, $ports) {
+function Set-Firewall($add, $ports, $progs) {
     $body = "Remove-NetFirewallRule -DisplayName '$rule' -ErrorAction SilentlyContinue"
     if ($add) {
         $body += "; New-NetFirewallRule -DisplayName '$rule' -Direction Inbound -Protocol TCP -LocalPort $($ports -join ',') " +
-                 "-RemoteAddress LocalSubnet,100.64.0.0/10 -Action Allow -Profile Any | Out-Null"
+                 "-RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10 -Action Allow -Profile Any | Out-Null"
+        # Windows' "allow access?" pop-up, when it is cancelled or only one network type is ticked, leaves inbound BLOCK
+        # rules for that program, and a block rule beats every allow rule: drop those for MSMS's own programs only
+        foreach ($p in @($progs | Where-Object { $_ })) {
+            $q = $p -replace "'", "''"
+            # an allow rule for the program itself also stops that pop-up from appearing (and leaving a block rule)
+            $body += "; New-NetFirewallRule -DisplayName '$rule' -Direction Inbound -Protocol TCP -Program '$q' -LocalPort $($ports -join ',') " +
+                     "-RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10 -Action Allow -Profile Any | Out-Null"
+            $body += "; Get-NetFirewallApplicationFilter -Program '$q' -ErrorAction SilentlyContinue | " +
+                     "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { `$_.Direction -eq 'Inbound' -and `$_.Action -eq 'Block' } | " +
+                     "Remove-NetFirewallRule -ErrorAction SilentlyContinue"
+        }
     }
-    try { Start-Process $ps -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", $body; return $true }
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
+    try { Start-Process $ps -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "-NoProfile", "-EncodedCommand", $enc; return $true }
     catch { return $false }
+}
+function Blocked-Programs($progs) {
+    # inbound block rules (enabled) on the programs MSMS runs: they make the helper unreachable from other machines
+    $hit = @()
+    foreach ($p in @($progs | Where-Object { $_ })) {
+        $r = @(); try {
+            $r = @(Get-NetFirewallApplicationFilter -Program $p -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue |
+                   Where-Object { $_.Direction -eq "Inbound" -and $_.Action -eq "Block" -and $_.Enabled -eq "True" })
+        } catch {}
+        if ($r.Count -gt 0) { $hit += $p }
+    }
+    return $hit
+}
+function Rule-Ports {
+    try { return @(Get-NetFirewallRule -DisplayName $rule -ErrorAction Stop | Get-NetFirewallPortFilter | ForEach-Object { $_.LocalPort }) | ForEach-Object { "$_" } }
+    catch { return @() }
 }
 function Find-Python {
     $cands = New-Object System.Collections.Generic.List[string]
@@ -101,7 +129,7 @@ if ($Uninstall) {
     Remove-Item $lnk -Force -ErrorAction SilentlyContinue
     if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) {
         Say "  Removing the firewall rule (Windows will ask for permission)..."
-        Set-Firewall $false @() | Out-Null
+        Set-Firewall $false @() @() | Out-Null
     }
     Start-Sleep -Milliseconds 500
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -243,15 +271,30 @@ if ($listen) { [void]$ipList.Add([string]$listen); [void]$lblList.Add("your curr
 $found = @()
 $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
 if (Test-Path $ts) { try { $found += @(& $ts ip -4 2>$null) } catch {} }
-try { $found += @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.IPAddress -notlike '127.*' } | ForEach-Object { $_.IPAddress }) } catch {}
+# real network cards only: WSL, Hyper-V, Docker, VirtualBox and VMware make private-looking addresses that no
+# other machine can reach. The card with a gateway (your router) goes first.
+$lanIps = @()
+try {
+    $gw = @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { $_.InterfaceIndex })
+    $virt = 'vEthernet|WSL|Hyper-V|VirtualBox|VMware|Docker|Loopback|Bluetooth|Npcap|TAP-|Tailscale|ZeroTier|Default Switch'
+    $lanIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+        Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.InterfaceAlias -notmatch $virt } |
+        Sort-Object @{ Expression = { if ($gw -contains $_.InterfaceIndex) { 0 } else { 1 } } } |
+        ForEach-Object { $_.IPAddress })
+    $found += $lanIps
+} catch {}
 foreach ($ip in $found) {
     $ip = "$ip".Trim()
     if ($ip -match '^\d+\.\d+\.\d+\.\d+$' -and -not $ipList.Contains($ip)) { [void]$ipList.Add($ip); [void]$lblList.Add((Ip-Label $ip)) }
 }
-if (-not $ipList.Contains("0.0.0.0")) { [void]$ipList.Add("0.0.0.0"); [void]$lblList.Add("all networks of this PC") }
+if (-not $ipList.Contains("0.0.0.0")) { [void]$ipList.Add("0.0.0.0"); [void]$lblList.Add("all networks of this PC: LAN and Tailscale (recommended)") }
 if (-not $ipList.Contains("127.0.0.1")) { [void]$ipList.Add("127.0.0.1"); [void]$lblList.Add("this PC only (Hermes must run here too)") }
 $defIp = 1
-if (-not $listen) { $ti = $lblList.IndexOf("Tailscale"); if ($ti -ge 0) { $defIp = $ti + 1 } }
+if (-not $listen) { $defIp = $ipList.IndexOf("0.0.0.0") + 1 }
+elseif ($listen -notin @("0.0.0.0", "127.0.0.1", "::", "[::]") -and ($found | ForEach-Object { "$_".Trim() }) -notcontains [string]$listen) {
+    # the saved address isn't on a real network card any more (or never was, e.g. a WSL / Hyper-V one)
+    $lblList[0] = "your current setting: NOT reachable from other machines"; $defIp = $ipList.IndexOf("0.0.0.0") + 1
+}
 Say ""
 Say "  The address must be reachable from the machines running Hermes (a Tailscale or LAN address)."
 Say "  Anyone who can reach it can see and switch your models, so don't use a public address."
@@ -274,8 +317,9 @@ while ($true) {
 $local = $listen; $reach = $listen
 if ($listen -in @("0.0.0.0", "::", "[::]")) {
     $local = "127.0.0.1"; $reach = $env:COMPUTERNAME
+    if ($lanIps.Count -gt 0) { $reach = [string]$lanIps[0] }       # Linux can't look up a Windows PC name
     $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-    if (Test-Path $ts) { try { $t = (& $ts ip -4 2>$null | Select-Object -First 1); if ($t) { $reach = $t } } catch {} }
+    if (Test-Path $ts) { try { $t = (& $ts ip -4 2>$null | Select-Object -First 1); if ($t) { $reach = "$t".Trim() } } catch {} }
 }
 if (-not $port) { $port = "8080" }
 $serverUrl = $null
@@ -450,12 +494,23 @@ $sh.Description = "MSMS server part (llama.cpp)"
 $sh.Save()
 
 # ======================= firewall =======================
-if ($listen -ne "127.0.0.1" -and -not (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue)) {
-    Say ""
-    $fwPorts = @($port, $hport); if (-not $managed) { $fwPorts = @($hport) }
-    Say "  Windows Firewall blocks other machines from reaching port(s) $($fwPorts -join ' and ')."
-    if (YesNo "  Allow them from your LAN and Tailscale only? (Windows will ask for permission)" $true) {
-        if (-not (Set-Firewall $true $fwPorts)) { Say "  Skipped. If the widget can't connect, allow port(s) $($fwPorts -join ' and ') in Windows Firewall." Yellow }
+$fwPorts = @([string]$hport); if ($managed) { $fwPorts = @([string]$port, [string]$hport) }
+$progs = @($python, $pythonw); if ($managed) { $progs += $exe }
+$progs = @($progs | Where-Object { $_ } | Sort-Object -Unique)
+if ($listen -ne "127.0.0.1") {
+    $have = @(Rule-Ports); $miss = @($fwPorts | Where-Object { $have -notcontains $_ })
+    $blocked = @(Blocked-Programs $progs)
+    if ($miss.Count -gt 0 -or $blocked.Count -gt 0) {
+        Say ""
+        if ($miss.Count -gt 0) { Say "  Windows Firewall blocks other machines from reaching port(s) $($fwPorts -join ' and ')." }
+        foreach ($b in $blocked) { Say "  Windows Firewall has a rule that blocks $b (left by a cancelled 'allow access?' pop-up)." }
+        if (YesNo "  Fix it: allow those ports from your LAN and Tailscale only? (Windows will ask for permission)" $true) {
+            $ok = Set-Firewall $true $fwPorts $progs
+            $have = @(Rule-Ports); $miss = @($fwPorts | Where-Object { $have -notcontains $_ })
+            if (-not $ok -or $miss.Count -gt 0) { Say "  The firewall wasn't changed. If the widget can't connect, allow TCP port(s) $($fwPorts -join ' and ') in Windows Firewall." Yellow }
+            elseif (@(Blocked-Programs $progs).Count -gt 0) { Say "  A block rule on Python / llama-server is still there: remove it in 'Windows Defender Firewall with Advanced Security' > Inbound Rules." Yellow }
+            else { Say "  Firewall: other machines on your LAN and Tailscale can reach port(s) $($fwPorts -join ' and ')." Green }
+        }
     }
 }
 
