@@ -14,7 +14,7 @@ so it can stay on top and place itself. `--render-test out.png` draws sample sta
 """
 import html, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = "1.12.1"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
+VERSION = "1.12.2"   # this widget's version; the "Update available" item compares it with VERSION on GitHub
 REPO_RAW = "https://raw.githubusercontent.com/mohanad-bahshwan/MSMS/main"
 # raw.githubusercontent.com caches a branch ~5 min, so updates ask git which commit main is on (never cached, no rate
 # limit) and fetch files by that commit (can't be stale)
@@ -1242,6 +1242,11 @@ class Shell:
         srv = servers_of(self.w.cfg)
         BASE = (os.environ.get("HMMS_URL") if SLOT == 0 else None) or (srv[SLOT]["url"] if SLOT < len(srv) else DEFAULT_BASE)
         BASE = BASE.rstrip("/")
+        # the helper is on your LAN / Tailscale: never send it through an internet proxy set in http_proxy
+        h = urllib.parse.urlsplit(BASE).hostname
+        if h:
+            np = ",".join(x for x in (os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or "", h) if x)
+            os.environ["no_proxy"] = os.environ["NO_PROXY"] = np
         self.follow = bool(self.w.cfg.get("follow_hermes"))
         self.visible = not self.follow
         self.fade = None

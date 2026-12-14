@@ -165,9 +165,10 @@ for one in [x for x in last.split("|") if x]:
         cands.append({"addr": one, "labels": (e["labels"] if e else []) + ["your last install"]})
 for h, e in found.items():
     cands.append({"addr": "http://%s:8090" % e["host"], "labels": e["labels"]})
+NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the helper is local: no http_proxy
 def probe(c):
     try:
-        with urllib.request.urlopen(c["addr"].rstrip("/") + "/status", timeout=3) as r:
+        with NOPROXY.open(c["addr"].rstrip("/") + "/status", timeout=3) as r:
             d = json.load(r)
         names = [m.get("short") or m.get("name", "?") for m in d.get("models", [])]
         c["ok"] = True
@@ -256,12 +257,18 @@ while true; do
   OK_URL=(); OK_NAME=(); MISS_URL=(); MISS_NAME=()
   for i in "${!SEL_URL[@]}"; do
     u="${SEL_URL[$i]}"
-    if OUT=$(curl -fsS -m 6 "$u/status" 2>/dev/null); then
+    RC=0; OUT=$(curl -fsS -m 6 --noproxy '*' "$u/status" 2>/dev/null) || RC=$?
+    if [ $RC -eq 0 ]; then
       SUMMARY=$(printf '%s' "$OUT" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("engine", "MLX")+" is "+d["server"]+", models: "+", ".join(m.get("short") or m["name"] for m in d["models"]))' 2>/dev/null || echo "connected")
       say "  \033[32mConnected to ${SEL_NAME[$i]} ($u): $SUMMARY\033[0m"
       OK_URL+=("$u"); OK_NAME+=("${SEL_NAME[$i]}")
     else
       say "  \033[33mCan't reach ${SEL_NAME[$i]} ($u/status)\033[0m"
+      case $RC in
+        6)  say "    The name $(host_of "$u") can't be looked up from here: use the PC's IP address instead (shown at the end of the server install)." ;;
+        7)  say "    The PC answered but nothing listens on that port for this address: re-run the server install there and pick \"all networks of this PC\"." ;;
+        28) say "    No answer at all: usually Windows Firewall on the PC. Re-run the server install there and say yes to the firewall question." ;;
+      esac
       MISS_URL+=("$u"); MISS_NAME+=("${SEL_NAME[$i]}")
     fi
   done

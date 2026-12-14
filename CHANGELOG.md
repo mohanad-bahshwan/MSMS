@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.2
+
+Fixes Linux (or any other machine) not reaching a Windows server PC.
+
+- **Server install on Windows picks an address other machines can reach.** It used to offer the PC's first address, often a WSL, Hyper-V, Docker or VirtualBox one that nothing else can reach. It now skips virtual network cards and defaults to "all networks of this PC" (LAN and Tailscale). A saved address that isn't on a real network card is flagged and not offered as the default.
+- **Windows Firewall is really opened.** The rule is fixed when it exists but for other ports. It covers all private LAN ranges, not only the PC's own subnet. Inbound *block* rules on Python / llama-server, which Windows leaves when its "allow access?" pop-up is cancelled and which beat every allow rule, are removed. Allow rules for those programs (on MSMS's ports only) stop the pop-up from coming back. The installer checks the result and says if it didn't take.
+- **The address printed at the end is an IP**, not the Windows PC name, which Linux can't look up.
+- **Linux: the helper is never sent through an internet proxy** (http_proxy), in the installer or the widget. When it can't connect, the installer says why: name not found, port closed, or no answer (firewall).
+
 ## 1.12.1
 
 - **Logo: green and blue, tight and interlocked.** The first "MS" is full of the ready green, the second "MS" half full of the revving blue. The letters are pulled together so they overlap, each cutting a thin gap into the one before it. Drawn as letter outlines, so the half-full line sits exactly halfway up.
